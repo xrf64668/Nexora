@@ -2,7 +2,7 @@ name: Build standalone DMG and EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'codex/build/**']
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -46,9 +46,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: nexora-v1.0.5
         shell: bash
         run: |
           set -euo pipefail
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists. This run's binaries are available as workflow artifacts."
+            exit 0
+          fi
           mapfile -t files < <(find artifacts -type f \( -name '*.dmg' -o -name '*.exe' \) | sort)
           if (( ${#files[@]} != 3 )); then
             echo "Expected three verified binaries."
@@ -57,10 +62,8 @@ jobs:
           for file in "${files[@]}"; do
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
           done
-          if ! gh release view nexora-v1.0.5 > /dev/null 2>&1; then
-            gh release create nexora-v1.0.5 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.5" --notes "PzbFlow upstream version-check fallback and accurate error messages; local/remote mode labels and native local document save verification. Remote directory browsing remains read-only."
-          fi
+          gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "Nexora 1.0.5" --notes "PzbFlow can download selected files from remote ZIP archives to a local folder."
           for file in "${files[@]}"; do
-            gh release upload nexora-v1.0.5 "$file" "$file.sha256" --clobber
+            gh release upload "$RELEASE_TAG" "$file" "$file.sha256"
           done
-          gh release edit nexora-v1.0.5 --draft=false --latest
+          gh release edit "$RELEASE_TAG" --draft=false --latest
