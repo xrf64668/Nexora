@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen, build_opener, HTTPSHandler, HTTPRedirectHandler
 from urllib.error import HTTPError
 import certifi
+from nexora_version import VERSION
 
 class NoAuthRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -49,7 +50,7 @@ class RangeReader(io.RawIOBase):
     def _request(self, start, end):
         if self.cancel is not None and self.cancel.is_set():
             raise InterruptedError("已取消")
-        headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity", "User-Agent": "Nexora/1.0"}
+        headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity", "User-Agent": f"Nexora/{VERSION}"}
         if self.validator and not self.validator.startswith("W/"):
             headers["If-Range"] = self.validator
         if self.authorization:headers["Authorization"]=self.authorization

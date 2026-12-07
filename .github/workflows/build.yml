@@ -38,6 +38,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: Nexora-*
@@ -46,24 +47,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: nexora-v1.0.5
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            echo "Release $RELEASE_TAG already exists. This run's binaries are available as workflow artifacts."
-            exit 0
+          version=$(python3 -c 'from nexora_version import VERSION; print(VERSION)')
+          release_tag="nexora-v$version"
+          draft_target=
+          if release=$(gh release view "$release_tag" --json isDraft,targetCommitish 2>/dev/null); then
+            if [[ $(jq -r '.isDraft' <<< "$release") != true ]]; then
+              echo "Release $release_tag already exists. This run's binaries are available as workflow artifacts."
+              exit 0
+            fi
+            draft_target=$(jq -r '.targetCommitish' <<< "$release")
+            if [[ "$draft_target" != "$GITHUB_SHA" ]]; then
+              echo "Draft release $release_tag targets a different commit: $draft_target"
+              exit 1
+            fi
           fi
-          mapfile -t files < <(find artifacts -type f \( -name '*.dmg' -o -name '*.exe' \) | sort)
-          if (( ${#files[@]} != 3 )); then
-            echo "Expected three verified binaries."
-            exit 1
-          fi
+          files=(
+            "artifacts/Nexora-macOS-arm64/Nexora-$version-macOS-arm64.dmg"
+            "artifacts/Nexora-macOS-x86_64/Nexora-$version-macOS-x86_64.dmg"
+            "artifacts/Nexora-Windows-x64/Nexora-$version-Windows-x64.exe"
+          )
+          assets=()
           for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "Expected installer is missing or empty: $file"
+              exit 1
+            fi
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
+            assets+=("$file" "$file.sha256")
           done
-          gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "Nexora 1.0.5" --notes "PzbFlow can download selected files from remote ZIP archives to a local folder."
-          for file in "${files[@]}"; do
-            gh release upload "$RELEASE_TAG" "$file" "$file.sha256"
-          done
-          gh release edit "$RELEASE_TAG" --draft=false --latest
+          if [[ -z "$draft_target" ]]; then
+            gh release create "$release_tag" "${assets[@]}" --target "$GITHUB_SHA" --title "Nexora $version" --generate-notes --latest
+          else
+            uploaded=$(gh release view "$release_tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+            for asset in "${assets[@]}"; do
+              if ! grep -Fxq "${asset##*/}" <<< "$uploaded"; then
+                gh release upload "$release_tag" "$asset"
+              fi
+            done
+            gh release edit "$release_tag" --draft=false --latest
+          fi

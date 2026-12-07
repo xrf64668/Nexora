@@ -2,6 +2,7 @@
 import copy, logging, logging.handlers, queue, time, threading, re, traceback, os, sys
 from pathlib import Path
 from engine import Engine, find_engine, load_state, save_state
+from nexora_version import VERSION
 from tasks import Controller, new_task, target, prepare_batch
 MAX_LOG_BYTES=2*1024*1024
 def redact(value):
@@ -184,7 +185,7 @@ class Runtime:
             self.emit("instance_busy","另一个 FetchFlow 实例仍在运行或正在安全退出，请稍后重新打开。")
             self.closing=True;self.log.close();self.stopped.set();return
         try:
-            self.log.info("Nexora 1.0.5 · FetchFlow 后台服务启动")
+            self.log.info("Nexora %s · FetchFlow 后台服务启动", VERSION)
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0

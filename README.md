@@ -1,4 +1,4 @@
-# Nexora 1.0.5
+# Nexora
 
 **Many tools. One workspace.**
 
@@ -15,15 +15,15 @@ Nexora 是模块化、多功能桌面工具工作台。
 打开 PzbFlow，粘贴在线 ZIP 或 IPSW 地址后点击「解析」。用 Ctrl（Windows）或 Command（macOS）点选多个文件，也可用 Shift 选择连续文件。点击「下载所选」并选择本机目录，文件默认直接保存到该目录。勾选「保留目录结构」可按压缩包内的路径保存。源站需支持 HTTP Range，下载只获取所选文件，已存在的同名文件会自动编号。
 
 ## 发布
-- Nexora-1.0.5-macOS-arm64.dmg
-- Nexora-1.0.5-macOS-x86_64.dmg
-- Nexora-1.0.5-Windows-x64.exe
 
-GitHub Actions 构建三个平台并运行单元测试、真实下载引擎校验和 UI 自检；三个构建均成功后才发布。
+在 [GitHub Releases](https://github.com/xrf64668/Nexora/releases/latest) 下载 macOS Apple Silicon、macOS Intel 或 Windows x64 安装包。三个平台通过单元测试、下载引擎校验和 UI 自检后，GitHub Actions 会发布新版本。
 
 历史 FetchFlow 数据目录保留，以便原任务与配置继续使用。macOS 安装包使用 ad-hoc 签名，Windows EXE 未签名。
 
 ## 开发
+
+每次改动提交到 `main` 时更新 `nexora_version.py` 中的 `VERSION`。应用显示、安装包文件名和 GitHub Releases 标签均读取这个版本号。
+
 ```bash
 python -m pip install -r requirements-build.txt
 python -m unittest -v

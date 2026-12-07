@@ -5,12 +5,13 @@ import time
 from urllib.parse import urlsplit,urljoin,unquote
 from urllib.request import Request,urlopen,build_opener,HTTPSHandler
 from urllib.error import HTTPError
+from nexora_version import VERSION
 from updater import NoRedirect, ssl_context, read_encoded
 
 API="https://api.github.com/repos/tihmstar/partialZipBrowser/releases/latest"
 LATEST_PAGE="https://github.com/tihmstar/partialZipBrowser/releases/latest"
 PREFIX="/tihmstar/partialZipBrowser/releases/tag/"
-UA="Nexora/1.0.5"
+UA=f"Nexora/{VERSION}"
 
 def parse_build(data):
     if not isinstance(data,dict):raise ValueError("发布元数据无效")

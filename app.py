@@ -4,6 +4,7 @@ from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
 from engine import data_dir, human, eta
+from nexora_version import VERSION
 from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
 from updater import check_release, needs_update, RELEASES
@@ -313,7 +314,7 @@ class App:
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
         self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
         self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
-        label(side,"v1.0.5",11,MUTED).grid(row=15,column=0,pady=(0,18))
+        label(side,f"v{VERSION}",11,MUTED).grid(row=15,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
