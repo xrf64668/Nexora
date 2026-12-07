@@ -58,7 +58,7 @@ class ArchivePage(ctk.CTkFrame):
         frame.grid(row=5,column=0,sticky="nsew",padx=26,pady=4)
         frame.grid_columnconfigure(0,weight=1);frame.grid_rowconfigure(0,weight=1)
         self.tree=ttk.Treeview(frame,columns=(*ARCHIVE_COLUMNS,"download"),displaycolumns=ARCHIVE_COLUMNS,show="headings",selectmode="extended")
-        for k,t,w in (("path","文件路径",390),("size","原始字节",100),("compressed","压缩字节",100),("download","下载进度",100)):
+        for k,t,w in (("path","文件路径",390),("size","原始大小",100),("compressed","压缩大小",100),("download","下载进度",100)):
             self.tree.heading(k,text=t);self.tree.column(k,width=w,minwidth=70,stretch=k=="path")
         self.tree.grid(row=0,column=0,sticky="nsew")
         self.tree.bind("<Double-1>",self.enter_directory)
@@ -335,7 +335,8 @@ class ArchivePage(ctk.CTkFrame):
         self.tree_paths.clear()
         self.tree_items.clear()
         for path,size,compressed,directory in visible[:10000]:
-            item=self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed,self.download_status.get(path,"")))
+            sizes = ("—", "—") if directory else (human(size), human(compressed))
+            item=self.tree.insert("","end",values=(path,*sizes,self.download_status.get(path,"")))
             self.tree_paths[item]=path
             self.tree_items.setdefault(path, []).append(item)
         if not self.busy:

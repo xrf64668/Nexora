@@ -757,7 +757,8 @@ if __name__=="__main__":
                 small_payload=b"x"*331
                 with zipfile.ZipFile(remote_data,"w") as z:
                     z.writestr("0007",small_payload)
-                    z.writestr("unselected.im4p",b"skip")
+                    z.writestr("unselected.im4p", b"x"*2048, compress_type=zipfile.ZIP_DEFLATED)
+                    unselected_size=z.getinfo("unselected.im4p").compress_size
                     z.writestr("Firmware/diags.img4",firmware_payload)
                     firmware_end=remote_data.tell()
                 firmware_start=firmware_end-len(firmware_payload)
@@ -795,7 +796,11 @@ if __name__=="__main__":
                         archive.set_directory("missing")
                         assert not archive.tree.get_children()
                         archive.set_directory("")
-                        first, _, third=archive.tree.get_children()
+                        first, second, third=archive.tree.get_children()
+                        assert archive.tree.set(first,"size")=="331 B"
+                        assert archive.tree.set(second,"size")=="2.00 KB"
+                        assert archive.tree.set(second,"compressed")==f"{unselected_size} B"
+                        assert archive.tree.set(third,"size")==archive.tree.set(third,"compressed")=="5.00 MB"
                         archive.tree.selection_set(first,third)
                         root.update()
                         assert archive.selected_paths()==["0007","Firmware/diags.img4"]
@@ -833,6 +838,7 @@ if __name__=="__main__":
                     finally:server.shutdown();server_thread.join()
                 report["remote_pzb_get_saved"]=True
                 report["remote_per_file_progress"]=True
+                report["pzb_size_units"]=True
                 archive.tree.selection_remove(*archive.tree.selection());root.update()
                 assert archive.extract_button.cget("state")=="disabled"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
