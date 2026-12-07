@@ -124,3 +124,13 @@ def inspect_bytes(data, endian):
         if len(data) >= width:
             values[f"f{8 * width}"] = format(struct.unpack(prefix + code, data[:width])[0], ".7g")
     return values
+
+
+def utf8_cells(data):
+    """Keep one display cell per input byte, including UTF-8 continuation cells."""
+    cells = []
+    for char in data.decode("utf-8", errors="surrogateescape"):
+        width = len(char.encode("utf-8", errors="surrogateescape"))
+        cells.append(char if char.isprintable() else "·")
+        cells.extend([""] * (width - 1))
+    return cells

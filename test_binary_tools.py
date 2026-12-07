@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from binary_tools import BinaryFile, count_differences, find_bytes, find_difference, inspect_bytes
+from binary_tools import BinaryFile, count_differences, find_bytes, find_difference, inspect_bytes, utf8_cells
 
 
 class BinaryToolsTests(unittest.TestCase):
@@ -54,3 +54,9 @@ class BinaryToolsTests(unittest.TestCase):
         doc.path.write_bytes(b"AB")
         with self.assertRaisesRegex(OSError, "已被修改"):
             doc.read(0, 1)
+
+    def test_utf8_cells_keep_original_byte_offsets(self):
+        data = b"A\xff\n" + "字🙂".encode("utf-8") + b"Z\xe4"
+        cells = utf8_cells(data)
+        self.assertEqual(len(cells), len(data))
+        self.assertEqual(cells, ["A", "·", "·", "字", "", "", "🙂", "", "", "", "Z", "·"])

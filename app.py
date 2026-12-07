@@ -683,8 +683,9 @@ if __name__=="__main__":
             with tempfile.TemporaryDirectory() as folder:
                 from types import SimpleNamespace
                 first_bin=Path(folder)/"A 文件.bin";second_bin=Path(folder)/"B 文件.bin"
-                first_bin.write_bytes(b"ABC\x00"+bytes(range(32)))
-                second_bin.write_bytes(b"AZC\x00"+bytes(range(32))+b"!")
+                shared=b"\x00"+bytes(range(27))+"文本".encode()+bytes(range(6))
+                first_bin.write_bytes(b"ABC"+shared)
+                second_bin.write_bytes(b"AZC"+shared+b"!")
                 app.show_hex();root.update();hex_page=app.hex_page
                 assert app.page=="hex" and hex_page.winfo_ismapped()
                 assert all(not w.winfo_ismapped() for w in app.fetch_context)
@@ -706,8 +707,24 @@ if __name__=="__main__":
                                                    y=hex_page.header_height+hex_page.row_height//2))
                 assert hex_page.cursor==1 and "字节 5A" in hex_page.inspector_heading.cget("text")
                 hex_page.jump_difference(False)
-                wait_for(lambda:hex_page.cursor==36,"Could not jump to the extra byte")
+                wait_for(lambda:hex_page.cursor==first_bin.stat().st_size,"Could not jump to the extra byte")
                 assert "字节 21" in hex_page.inspector_heading.cget("text")
+                hex_page.view_mode.set("文本",from_button_callback=True)
+                displayed=[hex_page.canvas.itemcget(item,"text") for item in hex_page.canvas.find_all()
+                           if hex_page.canvas.type(item)=="text"]
+                assert displayed.count("UTF-8 文本")==2 and "ASCII" not in displayed,displayed[:12]
+                assert displayed.count("文")==2 and displayed.count("本")==2
+                assert hex_page.cursor==first_bin.stat().st_size and hex_page.side==1
+                hex_page.query.insert(0,"文本");hex_page.search(True)
+                wait_for(lambda:hex_page.cursor==31,"Could not find UTF-8 text by byte offset")
+                row,column=divmod(hex_page.cursor,hex_page.bytes_per_row)
+                hex_page.select_at(SimpleNamespace(x=hex_page.pane_width+hex_page.hex_x+hex_page.cell*column,
+                                                   y=hex_page.header_height+hex_page.row_height*(row-hex_page.top_row)+4))
+                assert hex_page.cursor==31 and hex_page.side==1 and "字节 E6" in hex_page.inspector_heading.cget("text")
+                hex_page.query.delete(0,"end")
+                hex_page.view_mode.set("Hex",from_button_callback=True)
+                assert any(hex_page.canvas.itemcget(item,"text")=="ASCII" for item in hex_page.canvas.find_all()
+                           if hex_page.canvas.type(item)=="text")
                 hex_page.clear_button.invoke()
                 hex_page.query.insert(0,"41 42 43");hex_page.search(False)
                 wait_for(lambda:hex_page.cursor==0,"Could not find Hex pattern")
@@ -717,6 +734,7 @@ if __name__=="__main__":
                                       if hex_page.canvas.type(i)=="text"]
                 report["hex_drag_and_bindiff"]=True
                 report["hex_side_by_side"]=True
+                report["hex_text_view_switch"]=True
                 import zipfile
                 document_zip=Path(folder)/"docs.zip"
                 with zipfile.ZipFile(document_zip,"w") as z:z.writestr("example.txt","hello")

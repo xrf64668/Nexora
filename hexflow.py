@@ -3,13 +3,12 @@
 import queue
 import threading
 import tkinter as tk
-from pathlib import Path
 from tkinter import filedialog, font, ttk
 
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from binary_tools import BinaryFile, count_differences, find_bytes, find_difference, inspect_bytes
+from binary_tools import BinaryFile, count_differences, find_bytes, find_difference, inspect_bytes, utf8_cells
 from engine import human
 
 ROW_BYTES = 16
@@ -69,10 +68,10 @@ class HexPage(ctk.CTkFrame):
         self.offset.bind("<Return>", lambda _: self.goto_offset())
         ctk.CTkButton(tools, text="跳转", width=52, command=self.goto_offset,
                       **SECONDARY_BUTTON).grid(row=0, column=1, padx=(0, 12))
-        self.search_mode = ctk.CTkSegmentedButton(tools, values=["Hex", "文本"])
-        self.search_mode.set("Hex")
-        self.search_mode.grid(row=0, column=2, padx=(0, 5))
-        self.query = ctk.CTkEntry(tools, width=90, placeholder_text="搜索字节或文本")
+        self.view_mode = ctk.CTkSegmentedButton(tools, values=["Hex", "文本"], command=self.change_view)
+        self.view_mode.set("Hex")
+        self.view_mode.grid(row=0, column=2, padx=(0, 5))
+        self.query = ctk.CTkEntry(tools, width=90, placeholder_text="搜索 Hex，如 4D 5A")
         self.query.grid(row=0, column=3, sticky="ew", padx=(0, 5))
         self.query.bind("<Return>", lambda _: self.search(False))
         for column, title, backwards in ((4, "上一个", True), (5, "下一个", False)):
@@ -238,6 +237,18 @@ class HexPage(ctk.CTkFrame):
             start = start[:-2]
         return prefix + start + "…" + tail + suffix
 
+    def change_view(self, mode):
+        pending = self.operations.pop("jump", None)
+        if pending is not None:
+            pending.set()
+            self.note.configure(text="")
+        self.query.configure(placeholder_text="搜索 UTF-8 文本" if mode == "文本" else "搜索 Hex，如 4D 5A")
+        self.render()
+        if self.cursor is not None:
+            row = self.cursor // self.bytes_per_row
+            if not self.top_row <= row < self.top_row + self.visible_rows:
+                self.select_offset(self.cursor)
+
     def render(self):
         palette = PALETTES[ctk.get_appearance_mode().lower()]
         bg, header, text, offset_color, ascii_color, changed, only_a, only_b, accent = palette
@@ -252,24 +263,32 @@ class HexPage(ctk.CTkFrame):
             self.vscroll.set(0, 1)
             return
         compare = len(self.files) == 2
+        text_view = self.view_mode.get() == "文本"
         digits = max(8, len(f"{max(self.size - 1, 0):X}"))
         self.hex_x = 10 + (digits + 1) * self.cell
-        full_width = self.hex_x + (ROW_BYTES * 4 + 2) * self.cell
+        row_limit = 2 * ROW_BYTES if text_view else ROW_BYTES
+        cells_per_byte = 1 if text_view else 4
+        full_width = self.hex_x + (row_limit * cells_per_byte + 2) * self.cell
         old_top = self.top_row * self.bytes_per_row
-        self.bytes_per_row = ROW_BYTES // 2 if compare and c.winfo_width() < full_width * 2 else ROW_BYTES
+        self.bytes_per_row = row_limit // 2 if compare and c.winfo_width() < full_width * 2 else row_limit
         self.header_height = self.row_height * (2 if compare else 1) + 8
         self.top_row = min(old_top // self.bytes_per_row, max(0, self.row_count - self.visible_rows))
         self.ascii_x = self.hex_x + (self.bytes_per_row * 3 + 1) * self.cell
-        content_width = self.ascii_x + (self.bytes_per_row + 1) * self.cell
+        content_width = self.hex_x + (self.bytes_per_row * cells_per_byte + 2) * self.cell
         self.pane_width = max(content_width, c.winfo_width() // len(self.files))
         width = self.pane_width * len(self.files)
         start = self.top_row * self.bytes_per_row
         length = self.visible_rows * self.bytes_per_row
         try:
-            chunks = [doc.read(start, length) for doc in self.files]
+            context = min(start, 3) if text_view else 0
+            read_length = context + length + (3 if text_view else 0)
+            raw_chunks = [doc.read(start - context, read_length) for doc in self.files]
         except OSError as exc:
             self.note.configure(text=str(exc))
             return
+        chunks = [raw[context:context + length] for raw in raw_chunks]
+        if text_view:
+            decoded = [utf8_cells(raw)[context:context + length] for raw in raw_chunks]
         c.configure(scrollregion=(0, 0, width, c.winfo_height()))
         c.create_rectangle(0, 0, width, self.header_height, fill=header, width=0)
         y = self.header_height - self.row_height / 2 - 3
@@ -279,11 +298,14 @@ class HexPage(ctk.CTkFrame):
                 title = self.file_caption(doc, self.pane_width - 20, prefix=f"{'AB'[side]}  ")
                 self.draw_text(origin + 10, self.row_height / 2 + 3, title, text)
             self.draw_text(origin + 10, y, "偏移", offset_color)
-            for i in range(self.bytes_per_row):
-                self.draw_text(origin + self.hex_x + i * self.cell * 3, y, f"{i:02X}", offset_color)
-            self.draw_text(origin + self.ascii_x, y, "ASCII", offset_color)
-            ascii_divider = origin + self.ascii_x - self.cell
-            c.create_line(ascii_divider, self.header_height, ascii_divider, c.winfo_height(), fill=header)
+            if text_view:
+                self.draw_text(origin + self.hex_x, y, "UTF-8 文本", offset_color)
+            else:
+                for i in range(self.bytes_per_row):
+                    self.draw_text(origin + self.hex_x + i * self.cell * 3, y, f"{i:02X}", offset_color)
+                self.draw_text(origin + self.ascii_x, y, "ASCII", offset_color)
+                ascii_divider = origin + self.ascii_x - self.cell
+                c.create_line(ascii_divider, self.header_height, ascii_divider, c.winfo_height(), fill=header)
         if compare:
             c.create_line(self.pane_width, 0, self.pane_width, c.winfo_height(), fill=offset_color)
         if not self.row_count:
@@ -300,8 +322,6 @@ class HexPage(ctk.CTkFrame):
                 values = data[base:base + self.bytes_per_row]
                 for col, value in enumerate(values):
                     index = base + col
-                    x = origin + self.hex_x + col * self.cell * 3
-                    ascii_x = origin + self.ascii_x + col * self.cell
                     fill = ""
                     if compare:
                         other = chunks[1 - side]
@@ -311,16 +331,33 @@ class HexPage(ctk.CTkFrame):
                             fill = changed
                     selected = self.cursor == start + index
                     if fill or selected:
-                        for left, cells in ((x, 2), (ascii_x, 1)):
+                        if text_view:
+                            boxes = ((origin + self.hex_x + col * self.cell, 1),)
+                        else:
+                            boxes = ((origin + self.hex_x + col * self.cell * 3, 2),
+                                     (origin + self.ascii_x + col * self.cell, 1))
+                        for left, cells in boxes:
                             c.create_rectangle(left - 1, y - self.row_height / 2 + 1, left + cells * self.cell,
                                                y + self.row_height / 2 - 1,
                                                fill=fill, outline=accent if selected else "")
-                self.draw_text(origin + self.hex_x, y, values.hex(" ").upper(), text)
-                self.draw_text(origin + self.ascii_x, y, values.translate(ASCII).decode("ascii"), ascii_color)
+                if text_view:
+                    cells = decoded[side][base:base + self.bytes_per_row]
+                    self.draw_utf8_row(origin + self.hex_x, y, cells, ascii_color)
+                else:
+                    self.draw_text(origin + self.hex_x, y, values.hex(" ").upper(), text)
+                    self.draw_text(origin + self.ascii_x, y, values.translate(ASCII).decode("ascii"), ascii_color)
         self.vscroll.set(self.top_row / self.row_count, min(1, (self.top_row + self.visible_rows) / self.row_count))
 
     def draw_text(self, x, y, value, color):
         self.canvas.create_text(x, y, text=value, fill=color, font=self.font, anchor="w")
+
+    def draw_utf8_row(self, x, y, cells, color):
+        if all(char.isascii() or char == "·" for char in cells):
+            self.draw_text(x, y, "".join(char or " " for char in cells), color)
+        else:
+            for column, char in enumerate(cells):
+                if char:
+                    self.draw_text(x + column * self.cell, y, char, color)
 
     def _set_appearance_mode(self, mode_string):
         super()._set_appearance_mode(mode_string)
@@ -355,7 +392,12 @@ class HexPage(ctk.CTkFrame):
         side = int(side)
         if not 0 <= side < len(self.files):
             return
-        col = int((x - self.ascii_x) // self.cell) if x >= self.ascii_x else int((x - self.hex_x) // (3 * self.cell))
+        if self.view_mode.get() == "文本":
+            col = int((x - self.hex_x) // self.cell)
+        elif x >= self.ascii_x:
+            col = int((x - self.ascii_x) // self.cell)
+        else:
+            col = int((x - self.hex_x) // (3 * self.cell))
         offset = (self.top_row + row) * self.bytes_per_row + col
         if 0 <= col < self.bytes_per_row and 0 <= offset < self.files[side].size:
             self.select_offset(offset, side)
@@ -429,7 +471,7 @@ class HexPage(ctk.CTkFrame):
             return
         try:
             term = self.query.get()
-            needle = bytes.fromhex(term) if self.search_mode.get() == "Hex" else term.encode("utf-8")
+            needle = bytes.fromhex(term) if self.view_mode.get() == "Hex" else term.encode("utf-8")
             if not needle:
                 raise ValueError
         except ValueError:
