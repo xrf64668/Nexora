@@ -11,6 +11,8 @@ from local_documents import safe_file_parts, safe_parent
 
 @dataclass(frozen=True)
 class FileDownloadProgress:
+    """Network bytes received for one ZIP member, before decompression."""
+
     name: str
     downloaded: int
     size: int
@@ -52,10 +54,12 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
             output = None
             info = infos.get(name)
             size = info.file_size if info is not None else 0
+            transfer_size = info.compress_size if info is not None else 0
             count = 0
+            received = 0
             last_update = 0.0
             if file_progress is not None:
-                file_progress(FileDownloadProgress(name, count, size, "downloading"))
+                file_progress(FileDownloadProgress(name, received, transfer_size, "downloading"))
             try:
                 if info is None:
                     raise ValueError("压缩包中找不到该文件")
@@ -79,8 +83,21 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                 try:
                     with out, archive.open(info) as source:
                         # Read ahead only after the member header, within its compressed data.
-                        reader.read_ahead_end = reader.tell() + info.compress_size
-                        reader.block_size = min(4 * 1024 * 1024, max(reader.BLOCK, info.compress_size))
+                        data_start = reader.tell()
+                        reader.read_ahead_end = data_start + transfer_size
+                        reader.block_size = min(4 * 1024 * 1024, max(reader.BLOCK, transfer_size))
+                        if file_progress is not None:
+                            last_transfer_update = 0.0
+
+                            def report_transfer(position):
+                                nonlocal received, last_transfer_update
+                                received = position - data_start
+                                now = time.monotonic()
+                                if now - last_transfer_update >= 0.15:
+                                    file_progress(FileDownloadProgress(name, received, transfer_size, "downloading"))
+                                    last_transfer_update = now
+
+                            reader.read_progress = report_transfer
                         while True:
                             if cancel.is_set():
                                 raise InterruptedError("已取消")
@@ -95,14 +112,13 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                             now = time.monotonic()
                             if now - last_update >= 0.15:
                                 progress(index, len(names), done_bytes, total_bytes)
-                                if file_progress is not None:
-                                    file_progress(FileDownloadProgress(name, count, size, "downloading"))
                                 last_update = now
                         if count != size:
                             raise ValueError("文件大小不一致")
                 finally:
                     reader.read_ahead_end = None
                     reader.block_size = reader.BLOCK
+                    reader.read_progress = None
                 if cancel.is_set():
                     raise InterruptedError("已取消")
                 succeeded.append(str(candidate))
@@ -114,13 +130,14 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                         exc = OSError(f"{exc}；清理未完成文件失败：{cleanup_error}")
                 if isinstance(exc, InterruptedError) and cancel.is_set():
                     if file_progress is not None:
-                        file_progress(FileDownloadProgress(name, count, size, "cancelled"))
+                        file_progress(FileDownloadProgress(name, received, transfer_size, "cancelled"))
                     break
                 failed.append((name, str(exc)))
                 status = "failed"
             else:
                 status = "completed"
+                received = transfer_size
             if file_progress is not None:
-                file_progress(FileDownloadProgress(name, count, size, status))
+                file_progress(FileDownloadProgress(name, received, transfer_size, status))
             progress(index + 1, len(names), done_bytes, total_bytes)
     return succeeded, failed

@@ -44,6 +44,8 @@ class RemoteArchiveTests(unittest.TestCase):
             archive.writestr("not-selected.bin",bytes(range(256))*16384)
             skipped_start=archive.getinfo("not-selected.bin").header_offset
             skipped_end=buffer.tell()
+            compressed_sizes={name:archive.getinfo(name).compress_size
+                              for name in ("BuildManifest.plist","firmware/diags.img4")}
         payload=buffer.getvalue()
         with tempfile.TemporaryDirectory() as folder:
             out=Path(folder);(out/"BuildManifest.plist").write_bytes(b"old")
@@ -63,7 +65,7 @@ class RemoteArchiveTests(unittest.TestCase):
                 self.assertFalse((out/"firmware/escape.img4").exists())
                 self.assertEqual(progress[-1],(2,2,18,18))
                 self.assertEqual([(p.name,p.downloaded,p.size) for p in file_updates if p.status=="completed"],
-                                 [("BuildManifest.plist",8,8),("firmware/diags.img4",10,10)])
+                                 [(name,compressed_sizes[name],compressed_sizes[name]) for name in names])
                 self.assertEqual([(p.name,p.downloaded) for p in file_updates if p.downloaded==0],
                                  [("BuildManifest.plist",0),("firmware/diags.img4",0)])
                 self.assertFalse(any(start < skipped_end and end >= skipped_start for start,end in ranges))

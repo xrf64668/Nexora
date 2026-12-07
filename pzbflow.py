@@ -184,19 +184,22 @@ class ArchivePage(ctk.CTkFrame):
         for item in self.tree_items.get(path, ()):
             self.tree.set(item, "download", status)
     def update_file_progress(self, progress):
-        fraction = progress.downloaded / progress.size if progress.size else 0
-        if progress.status == "completed":
-            fraction = 1
-        if progress.status == "downloading":
-            status = f"{int(fraction * 100)}%"
-        else:
-            status = {"completed": "已完成", "failed": "失败", "cancelled": "已取消"}[progress.status]
-        self.set_download_status(progress.name, status)
         name = progress.name.rsplit("/", 1)[-1]
         if len(name) > 72:
             name = f"{name[:44]}…{name[-24:]}"
+        if progress.status == "downloading" and progress.downloaded == 0:
+            self.set_download_status(progress.name, "等待数据")
+            if self.file_progress.get() == 0:
+                self.file_progress_label.configure(text=f"等待数据 · {name}")
+            return
+        fraction = progress.downloaded / progress.size if progress.size else 0
+        if progress.status == "completed":
+            fraction = 1
+        percent = f"{fraction:.1%}" if 0 < fraction < 0.01 else f"{int(fraction * 100)}%"
+        phase = {"downloading": "当前文件", "completed": "已完成", "failed": "失败", "cancelled": "已取消"}[progress.status]
+        self.set_download_status(progress.name, percent if progress.status == "downloading" else phase)
         self.file_progress.set(fraction)
-        self.file_progress_label.configure(text=f"当前文件 · {name} · {human(progress.downloaded)} / {human(progress.size)} · {status}")
+        self.file_progress_label.configure(text=f"{phase} · {name} · {human(progress.downloaded)} / {human(progress.size)} · {percent}")
     def extract_selected(self):
         if self.busy or not (self.local_source or self.remote_source):return
         selected=self.selected_paths();remote=bool(self.remote_source)
@@ -264,7 +267,8 @@ class ArchivePage(ctk.CTkFrame):
                     n,total=result;self.progress.set(n/max(1,total));self.status.configure(text=f"解压中 {n}/{total}")
                 continue
             self.busy=False;self.progress.grid_remove();self.cancel_button.grid_remove()
-            self.current_download.grid_remove()
+            if all(status == "等待下载" for status in self.download_status.values()):
+                self.current_download.grid_remove()
             pending_status = "已取消" if self.cancel.is_set() else "未下载"
             for path, status in self.download_status.items():
                 if status == "等待下载":
@@ -295,6 +299,7 @@ class ArchivePage(ctk.CTkFrame):
             self.status.configure(text=str(exc));return
         self.busy=True
         self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
+        self.current_download.grid_remove()
         self.download_status.clear()
         self.tree.configure(displaycolumns=ARCHIVE_COLUMNS)
         self.pending_local=None if remote else source;self.pending_remote=source if remote else None

@@ -30,6 +30,7 @@ class RangeReader(io.RawIOBase):
         self.cancel = cancel
         self.block_size = self.BLOCK
         self.read_ahead_end = None
+        self.read_progress = None
         self.context = ssl.create_default_context(cafile=certifi.where())
         if (credentials or ca_file) and p.scheme!="https":raise ValueError("认证和自定义 CA 仅支持 HTTPS")
         if ca_file:self.context.load_verify_locations(cafile=ca_file)
@@ -72,12 +73,29 @@ class RangeReader(io.RawIOBase):
                 raise OSError("远程文件已变化，请重新解析。")
             if hasattr(self, "size") and total != self.size:
                 raise OSError("远程文件大小已变化。")
-            data = response.read(end-start+2)
-            if len(data) != end-start+1:
+            length = end - start + 1
+            data = self._read_response(response, start, length)
+            if len(data) != length:
                 raise OSError("远程文件数据不完整。")
             if self.cancel is not None and self.cancel.is_set():
                 raise InterruptedError("已取消")
             return data,total,v
+
+    def _read_response(self, response, start, length):
+        if self.read_progress is None:
+            return response.read(length + 1)
+        data = bytearray()
+        while len(data) <= length:
+            if self.cancel is not None and self.cancel.is_set():
+                raise InterruptedError("已取消")
+            chunk = response.read1(min(64 * 1024, length + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) <= length:
+                self.read_progress(start + len(data))
+        return data
+
     def readable(self): return True
     def seekable(self): return True
     def tell(self): return self.pos

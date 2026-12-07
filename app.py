@@ -684,13 +684,16 @@ if __name__=="__main__":
                 import io
                 remote_data=io.BytesIO()
                 firmware_payload=b"diagnostic"*524288
+                small_payload=b"x"*331
                 with zipfile.ZipFile(remote_data,"w") as z:
-                    z.writestr("0007",b"numeric filename")
+                    z.writestr("0007",small_payload)
                     z.writestr("unselected.im4p",b"skip")
                     z.writestr("Firmware/diags.img4",firmware_payload)
                     firmware_end=remote_data.tell()
                 firmware_start=firmware_end-len(firmware_payload)
                 payload=remote_data.getvalue()
+                firmware_requested=threading.Event()
+                send_firmware_part=threading.Event()
                 resume_firmware=threading.Event()
                 class RangeHandler(BaseHTTPRequestHandler):
                     def log_message(self,*args):pass
@@ -699,12 +702,17 @@ if __name__=="__main__":
                             start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
                             if not 0<=start<=end<len(payload):raise ValueError()
                         except (KeyError,ValueError):self.send_error(416);return
-                        if firmware_start<start<firmware_end and not resume_firmware.wait(8):
-                            self.send_error(503);return
                         self.send_response(206)
                         self.send_header("Content-Range",f"bytes {start}-{end}/{len(payload)}")
                         self.send_header("Content-Length",str(end-start+1))
                         self.send_header("ETag",'"test"');self.end_headers()
+                        if start==firmware_start and end-start>=256*1024:
+                            firmware_requested.set()
+                            if not send_firmware_part.wait(8):return
+                            split=start+256*1024
+                            self.wfile.write(payload[start:split]);self.wfile.flush()
+                            if not resume_firmware.wait(8):return
+                            start=split
                         self.wfile.write(payload[start:end+1])
                 with ThreadingHTTPServer(("127.0.0.1",0),RangeHandler) as server:
                     server_thread=threading.Thread(target=server.serve_forever,daemon=True);server_thread.start()
@@ -730,21 +738,26 @@ if __name__=="__main__":
                             archive.extract_button.invoke()
                             assert archive.tree.set(first,"download")=="等待下载"
                             assert archive.tree.set(third,"download")=="等待下载"
+                            wait_for(lambda:firmware_requested.is_set() and archive.tree.set(first,"download")=="已完成",
+                                     "Small file did not finish before the next response")
+                            small_progress=archive.file_progress_label.cget("text")
+                            assert archive.file_progress.get()==1,small_progress
+                            assert "0007" in small_progress and "331 B / 331 B · 100%" in small_progress,small_progress
+                            send_firmware_part.set()
                             wait_for(lambda:0<archive.file_progress.get()<1 and "diags.img4" in archive.file_progress_label.cget("text"),
-                                     "Current file progress did not advance")
-                            assert archive.tree.set(first,"download")=="已完成"
-                            assert 0<int(archive.tree.set(third,"download").rstrip("%"))<100
+                                     "Partial HTTP response did not update file progress")
                             resume_firmware.set()
                             wait_for(lambda:not archive.busy,"Remote ZIP download did not finish")
                             assert {p.name:p.read_bytes() for p in remote_target.iterdir()}=={
-                                "0007":b"numeric filename", "diags.img4":firmware_payload,
+                                "0007":small_payload, "diags.img4":firmware_payload,
                             }
                             assert archive.tree.set(third,"download")=="已完成"
-                            assert not archive.current_download.grid_info()
+                            assert archive.current_download.grid_info() and archive.file_progress.get()==1
                             archive.set_directory("Firmware")
                             firmware_row,=archive.tree.get_children()
                             assert archive.tree.set(firmware_row,"download")=="已完成"
                         finally:
+                            send_firmware_part.set()
                             resume_firmware.set()
                             app.native_dialog=original_dialog
                     finally:server.shutdown();server_thread.join()
