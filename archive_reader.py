@@ -1,0 +1,88 @@
+"""PzbFlow — general-purpose, read-only ZIP directory browser."""
+import io
+import re
+import ssl
+import zipfile
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+import certifi
+
+class RangeReader(io.RawIOBase):
+    """Seekable, bounded HTTP reader. Never silently download an entire archive."""
+    BLOCK = 256 * 1024
+    MAX_READ = 64 * 1024 * 1024
+    def __init__(self, url):
+        super().__init__()
+        p = urlsplit(url)
+        if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
+            raise ValueError("请输入有效的 HTTP(S) ZIP 地址。")
+        self.url = url
+        self.pos = 0
+        self.cache_start = -1
+        self.cache = b""
+        self.context = ssl.create_default_context(cafile=certifi.where())
+        self.validator = None
+        data, total, validator = self._request(0, 0)
+        self.size = total
+        self.validator = validator
+    def _request(self, start, end):
+        headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity", "User-Agent": "Nexora/1.0"}
+        if self.validator:
+            headers["If-Range"] = self.validator
+        with urlopen(Request(self.url, headers=headers), timeout=15, context=self.context) as response:
+            if response.status != 206:
+                raise OSError("源站未返回 HTTP 206；不支持按需读取。")
+            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+            if not match:
+                raise OSError("无效的 Content-Range。")
+            a,b,total = map(int, match.groups())
+            if a != start or b != end or total <= b:
+                raise OSError("响应范围与请求不一致。")
+            v = response.headers.get("ETag") or response.headers.get("Last-Modified")
+            if self.validator and v != self.validator:
+                raise OSError("远程文件已变化，请重新解析。")
+            if hasattr(self, "size") and total != self.size:
+                raise OSError("远程文件大小已变化。")
+            data = response.read(end-start+2)
+            if len(data) != end-start+1:
+                raise OSError("远程文件数据不完整。")
+            return data,total,v
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+    def seek(self, offset, whence=io.SEEK_SET):
+        pos=offset if whence==io.SEEK_SET else self.pos+offset if whence==io.SEEK_CUR else self.size+offset if whence==io.SEEK_END else -1
+        if pos < 0: raise ValueError("Invalid seek")
+        self.pos=pos
+        return pos
+    def read(self, size=-1):
+        if self.closed: raise ValueError("Reader closed")
+        count=max(0,self.size-self.pos) if size is None or size<0 else max(0,min(size,self.size-self.pos))
+        if count > self.MAX_READ: raise OSError("ZIP 目录超过单次读取上限。")
+        output=bytearray()
+        while count:
+            if not self.cache_start <= self.pos < self.cache_start+len(self.cache):
+                self.cache_start=self.pos
+                end=min(self.size-1,self.pos+max(self.BLOCK,min(count,self.MAX_READ))-1)
+                self.cache,_,_=self._request(self.pos,end)
+            offset=self.pos-self.cache_start
+            take=min(count,len(self.cache)-offset)
+            output.extend(self.cache[offset:offset+take])
+            self.pos+=take
+            count-=take
+        return bytes(output)
+    def readinto(self, buffer):
+        data=self.read(len(buffer));buffer[:len(data)]=data;return len(data)
+
+def list_archive(source, remote):
+    if remote:
+        with RangeReader(source) as reader, zipfile.ZipFile(reader) as archive:
+            return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]
+    with zipfile.ZipFile(source) as archive:
+        return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]
+
+def filter_entries(entries, term, regex=False):
+    if not term: return entries
+    matcher = re.compile(term,re.I).search if regex else lambda value: term.casefold() in value.casefold()
+    return [entry for entry in entries if matcher(entry[0])]
+

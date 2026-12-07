@@ -28,19 +28,19 @@ jobs:
       - run: python build/package.py
       - uses: actions/upload-artifact@v4
         with:
-          name: FetchFlow-${{ matrix.target }}
+          name: Nexora-${{ matrix.target }}
           path: release/
           if-no-files-found: error
   publish:
     needs: build
-    if: ${{ always() && !cancelled() }}
+    if: ${{ needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: FetchFlow-*
+          pattern: Nexora-*
           path: artifacts
       - name: Publish verified binaries
         env:
@@ -50,16 +50,23 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t files < <(find artifacts -type f \( -name '*.dmg' -o -name '*.exe' \) | sort)
-          if (( ${#files[@]} == 0 )); then
-            echo "No verified binaries were built."
+          if (( ${#files[@]} != 3 )); then
+            echo "Expected three verified binaries."
             exit 1
           fi
           for file in "${files[@]}"; do
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
           done
-          if ! gh release view v1.4.3 > /dev/null 2>&1; then
-            gh release create v1.4.3 --target "$GITHUB_SHA" --title "FetchFlow 1.4.3" --notes "Immediately hide the window on close; complete native aria2 shutdown and checkpoint persistence in the background; prevent duplicate instances during exit. Includes immediate task removal, cache cleanup, asynchronous runtime and logging. Bundled aria2 is verified by real HTTP pause, resume, restart, outage recovery and SHA256 checks. macOS builds are ad-hoc signed, Windows EXE is unsigned."
+          if ! gh release view nexora-v1.0.0 > /dev/null 2>&1; then
+            gh release create nexora-v1.0.0 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.0" --notes "First Nexora release: unified tool home, FetchFlow download manager, PzbFlow local and remote ZIP directory browser. Existing download history is preserved. macOS ad-hoc signed; Windows unsigned."
           fi
           for file in "${files[@]}"; do
-            gh release upload v1.4.3 "$file" "$file.sha256" --clobber
+            gh release upload nexora-v1.0.0 "$file" "$file.sha256" --clobber
+          done
+          gh release edit nexora-v1.0.0 --draft=false --latest
+          # Replace the old public installers only after all new assets are uploaded.
+          for tag in v1.4.3 v1.4.2 v1.4.1 v1.4.0 v1.3.3 v1.3.2 v1.3.1 v1.3.0 v1.2.0 v1.1.0; do
+            if gh release view "$tag" > /dev/null 2>&1; then
+              gh release delete "$tag" --yes
+            fi
           done

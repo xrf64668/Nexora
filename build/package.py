@@ -17,7 +17,7 @@ def main():
     try:cmd(sys.executable,"app.py","--ui-self-test",source_report)
     finally:
         if source_report.exists():print(source_report.read_text(encoding="utf-8"),flush=True)
-    name="FetchFlow"
+    name="Nexora"
     args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi","--collect-data","customtkinter"]
     for p in sorted(BIN.iterdir()):
         if p.name=="README.txt": continue
@@ -31,9 +31,9 @@ def main():
         verify(exe,"--self-test",report)
         verify(exe,"--ui-self-test",output/"windows-ui-selftest.json")
         verify(exe,"--update-self-test",output/"windows-update-selftest.json")
-        shutil.copy2(exe,output/"FetchFlow-1.4.3-Windows-x64.exe")
+        shutil.copy2(exe,output/"Nexora-1.0.0-Windows-x64.exe")
     elif sys.platform=="darwin":
-        args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.fetchflow.app","--target-arch",platform.machine()]
+        args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.nexora.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
         app=dist/f"{name}.app"
         report=output/"mac-selftest.json"
@@ -53,9 +53,9 @@ def main():
         if staging.exists(): shutil.rmtree(staging)
         staging.mkdir(); cmd("ditto",app,staging/app.name)
         (staging/"Applications").symlink_to("/Applications")
-        dmg=output/f"FetchFlow-1.4.3-macOS-{platform.machine()}.dmg"
+        dmg=output/f"Nexora-1.0.0-macOS-{platform.machine()}.dmg"
         if dmg.exists(): dmg.unlink()
-        cmd("hdiutil","create","-volname","FetchFlow","-srcfolder",staging,"-format","UDZO","-ov",dmg)
+        cmd("hdiutil","create","-volname","Nexora","-srcfolder",staging,"-format","UDZO","-ov",dmg)
         cmd("hdiutil","verify",dmg)
     else: raise RuntimeError("Native OS required")
 if __name__=="__main__": main()

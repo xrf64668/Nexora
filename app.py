@@ -1,4 +1,4 @@
-"""FetchFlow desktop UI — compact, macOS-inspired, cross-platform."""
+"""Nexora desktop workspace with integrated tools."""
 import os, sys, time, threading, queue, webbrowser, subprocess, traceback, uuid, faulthandler, tkinter as tk
 from tkinter import filedialog, messagebox
 from pathlib import Path
@@ -6,6 +6,7 @@ from engine import data_dir, human, eta
 from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
 from updater import check_release, needs_update, RELEASES
+from pzbflow import ArchivePage
 
 if __name__=="__main__" and len(sys.argv)>2 and sys.argv[1]=="--self-test":
     from selftest import run
@@ -251,10 +252,10 @@ class LogPage(ctk.CTkFrame):
 
 class App:
     def __init__(self,root,start_worker=True):
-        self.root=root;root.title("FetchFlow");root.geometry("1120x720");root.minsize(880,580);root.configure(fg_color=BG)
+        self.root=root;root.title("Nexora");root.geometry("1120x720");root.minsize(880,640);root.configure(fg_color=BG)
         self.store=data_dir();self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
-        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None
+        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
@@ -295,19 +296,21 @@ class App:
     def build(self):
         r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
-        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(7,weight=1)
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(10,weight=1)
         brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,30))
-        label(brand,"FetchFlow",22,TEXT,"bold").pack(anchor="w")
-        label(brand,"下载管理器",12,MUTED).pack(anchor="w")
-        label(side,"资料库",11,MUTED,"bold").grid(row=1,column=0,sticky="w",padx=20,pady=(0,8))
+        label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
+        label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
+        self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
+        self.archive_nav=btn(side,"PzbFlow · 压缩包",self.show_archive,width=160);self.archive_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
+        label(side,"FetchFlow · 下载",11,MUTED,"bold").grid(row=3,column=0,sticky="w",padx=20,pady=(16,8))
         self.nav={}
         for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
             b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=39,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
-            b.grid(row=i+2,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
-        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=8,column=0,sticky="ew",padx=18,pady=(8,4))
-        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=9,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=10,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.4.3",11,MUTED).grid(row=11,column=0,pady=(0,18))
+            b.grid(row=i+4,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
+        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=11,column=0,sticky="ew",padx=18,pady=(8,4))
+        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=12,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
+        label(side,"v1.0.0",11,MUTED).grid(row=14,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -319,8 +322,9 @@ class App:
         label(self.empty,"↓",42,BLUE,"bold").pack(pady=(35,8));label(self.empty,"暂无下载任务",18,TEXT,"bold").pack()
         label(self.empty,"点击新建下载，添加文件链接。",13,MUTED).pack(pady=(4,15));btn(self.empty,"新建下载",self.new_download,True,width=140).pack(pady=(0,35))
         self.footer=label(main,"准备就绪",12,MUTED,anchor="w");self.footer.grid(row=3,column=0,sticky="ew",padx=28,pady=(0,13))
-        self.root.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda e:self.new_download())
+        self.root.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda e:self.new_download() if self.page=="tasks" else None)
         self.switch("all")
+        self.show_home()
     def poll(self):
         self.heartbeat=time.monotonic()
         try:
@@ -345,7 +349,7 @@ class App:
             if not self.closing:self.root.after(200,self.poll)
     def handle_event(self,kind,args):
         if kind=="instance_busy":
-            self.native_dialog(messagebox.showinfo,"FetchFlow",args[0],parent=self.root);self.close();return
+            self.native_dialog(messagebox.showinfo,"Nexora",args[0],parent=self.root);self.close();return
         if kind=="notice":self.footer.configure(text=args[0]);return
         if kind=="done":self.pending.discard(args[0]);self.refresh();return
         if kind=="added":
@@ -384,10 +388,45 @@ class App:
             else:
                 self.add_request=None
                 if self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
+    def _hide_pages(self):
+        self.task_page.grid_remove()
+        if getattr(self,"home_page",None):self.home_page.grid_remove()
+        if self.archive_page:self.archive_page.grid_remove()
+        if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
+    def show_home(self):
+        self._hide_pages()
+        if not getattr(self,"home_page",None):
+            self.home_page=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0)
+            p=self.home_page;p.grid_columnconfigure(0,weight=1);p.grid_columnconfigure(1,weight=1)
+            label(p,"工具首页",28,TEXT,"bold").grid(row=0,column=0,columnspan=2,sticky="w",padx=26,pady=(28,6))
+            label(p,"选择工具，开始工作",14,MUTED).grid(row=1,column=0,columnspan=2,sticky="w",padx=26,pady=(0,24))
+            category=ctk.StringVar(value="全部")
+            controls=ctk.CTkSegmentedButton(p,values=["全部","下载工具","文件工具"],variable=category,command=lambda _:render())
+            controls.grid(row=2,column=0,columnspan=2,sticky="w",padx=26,pady=(0,20))
+            cards=[]
+            tools=[("FetchFlow","下载工具","多线程下载 · 断点续传",lambda:self.switch("all")),("PzbFlow","文件工具","远程 ZIP 浏览 · 文件搜索",self.show_archive)]
+            for name,cat,desc,action in tools:
+                card=ctk.CTkFrame(p,fg_color=CARD,border_width=1,border_color=BORDER,corner_radius=16)
+                label(card,cat,12,BLUE,"bold").pack(anchor="w",padx=20,pady=(20,8))
+                label(card,name,23,TEXT,"bold").pack(anchor="w",padx=20)
+                label(card,desc,13,MUTED).pack(anchor="w",padx=20,pady=(6,16))
+                btn(card,"打开工具  →",action,True,width=130).pack(anchor="w",padx=20,pady=(0,20))
+                cards.append((card,cat))
+            def render():
+                for card,_ in cards:card.grid_remove()
+                visible=[card for card,cat in cards if category.get() in ("全部",cat)]
+                for i,card in enumerate(visible):card.grid(row=3+i//2,column=i%2,sticky="nsew",padx=(26,10) if i%2==0 else (10,26),pady=6)
+            render()
+        self.home_page.grid(row=0,column=0,sticky="nsew")
+        self.page="home";self.refresh()
+    def show_archive(self):
+        self._hide_pages()
+        if self.archive_page is None:self.archive_page=ArchivePage(self.workspace,self)
+        self.archive_page.grid(row=0,column=0,sticky="nsew")
+        self.page="archive";self.refresh()
     def switch(self,key):
-        if self.page=="logs":
-            if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
-            self.page="tasks";self.task_page.grid()
+        self._hide_pages()
+        self.page="tasks";self.task_page.grid()
         self.filter=key;self.refresh()
     def refresh(self):
         counts={"all":len(self.tasks),"running":0,"paused":0,"complete":0,"error":0}
@@ -403,9 +442,11 @@ class App:
             for k,b in self.nav.items():
                 selected=self.page=="tasks" and k==self.filter
                 b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
+            self.home_nav.configure(fg_color=SOFT if self.page=="home" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="home" else TEXT)
+            self.archive_nav.configure(fg_color=SOFT if self.page=="archive" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="archive" else TEXT)
             self.log_nav.configure(fg_color=SOFT if self.page=="logs" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="logs" else TEXT)
             self.heading.configure(text=names[self.filter])
-        if self.page=="logs":return
+        if self.page!="tasks":return
         summary=f"{counts['all']} 个任务  ·  {counts['running']} 个正在传输  ·  总速度 {human(speed,True)}"
         if self.summary.cget("text")!=summary:self.summary.configure(text=summary)
         visible=[]
@@ -512,7 +553,7 @@ class App:
     def show_logs(self):
         if self.page=="logs":return
         if self.log_page is None:self.log_page=LogPage(self.workspace,self)
-        self.task_page.grid_remove();self.log_page.grid(row=0,column=0,sticky="nsew")
+        self._hide_pages();self.log_page.grid(row=0,column=0,sticky="nsew")
         self.page="logs";self.log_page.activate();self.refresh()
     def check_update(self):
         if self.checking:return
@@ -539,7 +580,7 @@ class App:
         version=result["version"];source=result["source"];confirmed=result["authoritative"]
         self.footer.configure(text=f"官方发布版本：{version} · {source}")
         if needs_update(self.version,version):
-            title="发现新版";msg=f"当前版本：{self.version}\n公布版本：{version}\n来源：{source}\n\n请使用包含新版内核的 FetchFlow 更新。"
+            title="发现新版";msg=f"当前版本：{self.version}\n公布版本：{version}\n来源：{source}\n\n请使用包含新版内核的 Nexora 更新。"
         elif confirmed:
             title="已是最新版本";msg=f"当前版本：{self.version}\n官方稳定版：{version}\n来源：{source}"
         else:
@@ -559,6 +600,7 @@ class App:
         if self.closing:return
         self.closing=True;self.watch_stop.set()
         if self.log_page:self.log_page.deactivate()
+        if self.archive_page:self.archive_page.shutdown()
         # Hide the desktop immediately; keep the event loop alive until aria2 and
         # state persistence finish. Never detach into an uncontrolled orphan.
         if self.worker:self.worker.log.info("用户关闭窗口，后台安全退出")
@@ -579,6 +621,11 @@ if __name__=="__main__":
         report={};root=ctk.CTk();root.withdraw()
         try:
             app=App(root,start_worker=False);root.deiconify();root.update()
+            assert app.page=="home" and app.home_page.winfo_ismapped()
+            app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
+            app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
+            report["workspace_navigation"]=True
+            app.switch("all");root.update()
             def wait_for(predicate,message):
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:

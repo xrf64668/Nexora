@@ -1,35 +1,37 @@
-# FetchFlow 1.4.3 — 原生安装包构建项目
+# Nexora 1.0.0
 
-目标：打开 DMG 或 EXE 即可使用。最终产物集成 Python 解释器、Tk/Tcl GUI、aria2 下载内核、TLS 证书和内核对应源码。终端用户无需安装 Python、Homebrew 或 aria2。
+**Many tools. One workspace.**
 
-## 产物（构建成功后）
-- FetchFlow-1.4.3-macOS-arm64.dmg：Apple Silicon Mac（M 系列）
-- FetchFlow-1.4.3-macOS-x86_64.dmg：Intel Mac
-- FetchFlow-1.4.3-Windows-x64.exe：Windows 64 位便携式独立应用（无需安装程序或管理员权限）
+Nexora 是模块化、多功能桌面工具工作台。
 
-从 GitHub Releases 下载对应操作系统的已构建发行文件。
+## 工具
+- **FetchFlow**：保留 aria2 多线程下载、批量任务、暂停继续、断点恢复、运行日志。
+- **PzbFlow**：远程 HTTP(S) ZIP 与本地 ZIP 目录浏览；支持文件路径搜索、忽略大小写、正则和复制路径。远程源须支持 Range 请求，不支持时明确提示，不下载整个压缩包。
 
-## 推荐：GitHub Actions 自动构建三种版本
-1. 向 main 分支推送变更。
-2. 在仓库 Actions 中查看 Build standalone DMG and EXE（也支持手动运行）。
-3. 等三种系统任务通过，在运行详情底部 Artifacts 下载。每个 ZIP 内含原生文件及真实内核自测 JSON。成功构建的原生文件亦会发布到 Releases。
-4. 使用私有仓库时请确认账户有足够 Actions 配额；macOS runner 可能计费。
+启动默认进入工具首页，按下载/文件类别筛选，在同一窗口切换；下载任务在后台持续运行。
 
-## 本地构建（仅构建者安装工具；使用者不需要）
-### Mac
-在目标架构 Mac 上准备 Python 3（python.org 安装包）及 Homebrew，然后运行：
+## 发布
+- Nexora-1.0.0-macOS-arm64.dmg
+- Nexora-1.0.0-macOS-x86_64.dmg
+- Nexora-1.0.0-Windows-x64.exe
+
+GitHub Actions 构建三个平台并运行单元测试、真实下载引擎校验和 UI 自检；三个构建均成功后才发布。
+
+历史 FetchFlow 数据目录保留，以便原任务与配置继续使用。macOS 安装包使用 ad-hoc 签名，Windows EXE 未签名。
+
+## 开发
 ```bash
-chmod +x build_mac.command
-./build_mac.command
+python -m pip install -r requirements-build.txt
+python -m unittest -v
+python app.py
 ```
-脚本获取固定版本的官方 aria2 对应源码、安装 Homebrew aria2 构建材料、检查版本、打包运行时及依赖、执行实际本地 HTTP 下载 SHA256 校验、检查签名和 aria2 动态库依赖、生成并校验 DMG。
 
-### Windows x64
-准备 x64 Python 3，双击 build_windows.bat。脚本自动下载 SHA256 验证的官方 aria2 Windows ZIP，集成其 EXE/DLL 和 Python/Tk，运行实际本地 HTTP 下载 SHA256 校验，生成独立 EXE。
+打包：在目标系统运行 `build_mac.command` 或 `build_windows.bat`，也可使用 GitHub Actions。
 
-产物均位于 release/。
+## FetchFlow 原有功能与技术说明
 
-## 内核版本检查
+### 内核版本检查
+
 - 默认内核基准：aria2 1.37.0。
 - 界面右上角通过本机 RPC 获取真正运行的 aria2 版本。
 - 点击「检查内核更新」，通过 HTTPS 请求 aria2 官方 GitHub releases/latest API。
