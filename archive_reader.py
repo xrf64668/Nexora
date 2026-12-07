@@ -1,17 +1,23 @@
 """PzbFlow — general-purpose, read-only ZIP directory browser."""
 import io
+import base64
 import re
 import ssl
 import zipfile
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPSHandler, HTTPRedirectHandler
+from urllib.error import HTTPError
 import certifi
+
+class NoAuthRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise HTTPError(req.full_url,code,"认证连接不跟随重定向",headers,fp)
 
 class RangeReader(io.RawIOBase):
     """Seekable, bounded HTTP reader. Never silently download an entire archive."""
     BLOCK = 256 * 1024
     MAX_READ = 64 * 1024 * 1024
-    def __init__(self, url):
+    def __init__(self, url, credentials=None, ca_file=None):
         super().__init__()
         p = urlsplit(url)
         if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
@@ -21,6 +27,14 @@ class RangeReader(io.RawIOBase):
         self.cache_start = -1
         self.cache = b""
         self.context = ssl.create_default_context(cafile=certifi.where())
+        if (credentials or ca_file) and p.scheme!="https":raise ValueError("认证和自定义 CA 仅支持 HTTPS")
+        if ca_file:self.context.load_verify_locations(cafile=ca_file)
+        self.authorization=None
+        if credentials:
+            username,password=credentials
+            if not username or ":" in username:raise ValueError("用户名无效")
+            self.authorization="Basic "+base64.b64encode((username+":"+password).encode("utf-8")).decode("ascii")
+        self.opener=build_opener(HTTPSHandler(context=self.context),NoAuthRedirect()) if self.authorization or ca_file else None
         self.validator = None
         data, total, validator = self._request(0, 0)
         self.size = total
@@ -29,7 +43,10 @@ class RangeReader(io.RawIOBase):
         headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity", "User-Agent": "Nexora/1.0"}
         if self.validator:
             headers["If-Range"] = self.validator
-        with urlopen(Request(self.url, headers=headers), timeout=15, context=self.context) as response:
+        if self.authorization:headers["Authorization"]=self.authorization
+        request=Request(self.url,headers=headers)
+        response=self.opener.open(request,timeout=15) if self.opener else urlopen(request,timeout=15,context=self.context)
+        with response:
             if response.status != 206:
                 raise OSError("源站未返回 HTTP 206；不支持按需读取。")
             match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
@@ -74,9 +91,9 @@ class RangeReader(io.RawIOBase):
     def readinto(self, buffer):
         data=self.read(len(buffer));buffer[:len(data)]=data;return len(data)
 
-def list_archive(source, remote):
+def list_archive(source, remote, credentials=None, ca_file=None):
     if remote:
-        with RangeReader(source) as reader, zipfile.ZipFile(reader) as archive:
+        with RangeReader(source,credentials,ca_file) as reader, zipfile.ZipFile(reader) as archive:
             return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]
     with zipfile.ZipFile(source) as archive:
         return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]

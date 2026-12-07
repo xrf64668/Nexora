@@ -2,15 +2,16 @@
 import queue, threading, re, json
 from tkinter import filedialog, ttk, messagebox
 from pathlib import Path
+from urllib.parse import urlsplit
 import customtkinter as ctk
 from archive_reader import list_archive, filter_entries, filter_directory
 from pzb_release import check_latest
-from local_documents import extract_documents, document_name
+from local_documents import extract_documents, document_name, selected_documents
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent", corner_radius=0)
-        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None
+        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
         self.version_file=self.app.store/"pzb-upstream.json"
         try:self.upstream_build=int(json.loads(self.version_file.read_text(encoding="utf-8"))["build"])
         except (OSError,ValueError,KeyError,TypeError):pass
@@ -30,6 +31,7 @@ class ArchivePage(ctk.CTkFrame):
         self.remote_button.grid(row=0,column=1,padx=4)
         self.local_button=ctk.CTkButton(source,text="本地 ZIP",width=90,command=self.open_local)
         self.local_button.grid(row=0,column=2)
+        ctk.CTkButton(source,text="连接设置",width=86,command=self.connection_settings).grid(row=0,column=3,padx=(8,0))
         search=ctk.CTkFrame(self,fg_color="transparent")
         search.grid(row=3,column=0,sticky="ew",padx=26,pady=(12,8));search.grid_columnconfigure(0,weight=1)
         self.term=ctk.CTkEntry(search,placeholder_text="搜索文件名称或完整路径")
@@ -68,6 +70,43 @@ class ArchivePage(ctk.CTkFrame):
         self.extract_button=ctk.CTkButton(bottom,text="解压所选",width=106,command=self.extract_selected,state="disabled")
         self.extract_button.grid(row=0,column=3,padx=(4,0))
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
+        self.preserve_structure=ctk.BooleanVar(value=True)
+        self.preserve_checkbox=ctk.CTkCheckBox(bottom,text="保留目录结构",variable=self.preserve_structure)
+        self.preserve_checkbox.grid(row=1,column=0,columnspan=4,sticky="w",pady=(9,0));self.preserve_checkbox.grid_remove()
+    def connection_settings(self):
+        if self.connection_dialog and self.connection_dialog.winfo_exists():
+            self.connection_dialog.lift();return
+        d=ctk.CTkToplevel(self.app.root);self.connection_dialog=d;d.title("PzbFlow · 连接设置");d.geometry("475x325");d.transient(self.app.root)
+        content=ctk.CTkFrame(d,fg_color="transparent");content.pack(fill="both",expand=True,padx=22,pady=16)
+        ctk.CTkLabel(content,text="HTTPS 身份认证",font=ctk.CTkFont(size=18,weight="bold")).pack(anchor="w",pady=(0,10))
+        user=ctk.CTkEntry(content,placeholder_text="用户名（可选）");user.pack(fill="x",pady=4)
+        password=ctk.CTkEntry(content,placeholder_text="密码",show="•");password.pack(fill="x",pady=4)
+        if self.credentials:user.insert(0,self.credentials[0]);password.insert(0,self.credentials[1])
+        ca=[self.ca_file]
+        ca_label=ctk.CTkLabel(content,text=Path(ca[0]).name if ca[0] else "使用系统信任链",anchor="w")
+        ca_label.pack(fill="x",pady=(8,2))
+        actions=ctk.CTkFrame(content,fg_color="transparent");actions.pack(fill="x",pady=4)
+        def choose_ca():
+            f=self.app.native_dialog(filedialog.askopenfilename,parent=d,title="选择可信 CA 证书",filetypes=[("PEM 证书","*.pem"),("证书","*.crt"),("所有文件","*")])
+            if f:ca[0]=f;ca_label.configure(text=Path(f).name)
+        def clear_ca():ca[0]=None;ca_label.configure(text="使用默认信任链")
+        ctk.CTkButton(actions,text="选择 CA 证书",command=choose_ca,width=118).pack(side="left")
+        ctk.CTkButton(actions,text="清除",command=clear_ca,width=65).pack(side="left",padx=8)
+        ctk.CTkLabel(content,text="凭据仅保存在本次会话；始终验证 HTTPS 证书",text_color="gray").pack(anchor="w",pady=(6,8))
+        def save():
+            u=user.get().strip()
+            if ":" in u or (password.get() and not u):
+                self.app.native_dialog(messagebox.showwarning,"设置无效","请输入有效的用户名。",parent=d);return
+            origin=None
+            if u or ca[0]:
+                try:
+                    parsed=urlsplit(self.url.get().strip())
+                    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:raise ValueError()
+                    origin=(parsed.hostname.lower(),parsed.port or 443)
+                except ValueError:
+                    self.app.native_dialog(messagebox.showwarning,"设置无效","请先输入对应的 HTTPS ZIP 地址。",parent=d);return
+            self.credentials=(u,password.get()) if u else None;self.ca_file=ca[0];self.connection_origin=origin;d.destroy()
+        ctk.CTkButton(content,text="保存",command=save,width=90).pack(anchor="e")
     def upstream_text(self):
         return "内置 ZIP 浏览引擎 · pzb 上游 "+(f"Build {self.upstream_build}" if self.upstream_build is not None else "尚未检查")
     def check_upstream(self):
@@ -110,7 +149,9 @@ class ArchivePage(ctk.CTkFrame):
     def selected_paths(self):
         return [self.tree.item(x,"values")[0] for x in self.tree.selection()]
     def update_selection(self):
-        eligible=self.local_source and not self.busy and any(document_name(n) for n in self.selected_paths())
+        eligible=self.local_source and not self.busy and bool(selected_documents(self.rows,self.selected_paths()))
+        if self.local_source:self.preserve_checkbox.grid()
+        else:self.preserve_checkbox.grid_remove()
         self.extract_button.configure(state="normal" if eligible else "disabled")
     def copy_path(self):
         selected=self.selected_paths()
@@ -119,19 +160,19 @@ class ArchivePage(ctk.CTkFrame):
             self.status.configure(text=f"已复制 {len(selected)} 条路径")
     def extract_selected(self):
         if not self.local_source or self.busy:return
-        selected=self.selected_paths();names=[name for name in selected if document_name(name)]
-        self.skipped=len(selected)-len(names)
+        selected=self.selected_paths();names=selected_documents(self.rows,selected)
+        self.skipped=sum(1 for name in selected if not name.endswith("/") and not document_name(name))
         if not names:return
         directory=self.app.native_dialog(filedialog.askdirectory,parent=self.app.root,title="选择保存目录",initialdir=self.last_directory,mustexist=True)
         if not directory:return
-        self.last_directory=directory;source=self.local_source
+        self.last_directory=directory;source=self.local_source;preserve=self.preserve_structure.get()
         self.busy=True;self.cancel.clear();self.update_selection()
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
         self.progress.set(0);self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
         self.status.configure(text=f"正在解压 {len(names)} 个文件…")
         def work():
             try:
-                result=extract_documents(source,names,directory,lambda n,t:self.extraction.put(("progress",(n,t))),self.cancel)
+                result=extract_documents(source,names,directory,lambda n,t:self.extraction.put(("progress",(n,t))),self.cancel,preserve=preserve)
                 self.extraction.put(("done",result))
             except Exception as exc:self.extraction.put(("error",str(exc)))
         threading.Thread(target=work,name="LocalDocuments").start()
@@ -157,12 +198,19 @@ class ArchivePage(ctk.CTkFrame):
         if path:self.start(path,False)
     def start(self, source, remote):
         if self.busy or not source:return
+        if remote and self.connection_origin:
+            try:
+                parsed=urlsplit(source);origin=(parsed.hostname.lower(),parsed.port or 443) if parsed.scheme=="https" and parsed.hostname else None
+            except ValueError:origin=None
+            if origin!=self.connection_origin:
+                self.status.configure(text="连接设置仅适用于原 HTTPS 主机，请重新设置或清除。");return
         self.busy=True
         self.local_source=None;self.update_selection();self.pending_local=None if remote else source
         self.rows=[];self.path_entry.delete(0,"end");self.render();self.status.configure(text="解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
+        credentials=self.credentials if remote else None;ca_file=self.ca_file if remote else None
         def work():
-            try:self.result.put((True,list_archive(source,remote)))
+            try:self.result.put((True,list_archive(source,remote,credentials,ca_file)))
             except Exception as exc:self.result.put((False,str(exc)))
         threading.Thread(target=work,daemon=True,name="ArchiveReader").start()
         self.after(100,self.poll_result)
@@ -187,5 +235,5 @@ class ArchivePage(ctk.CTkFrame):
         self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP" if self.local_source else " · 远程只读" if self.rows else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
         self.update_selection()
     def shutdown(self):
-        self.closed=True;self.cancel.set()
+        self.closed=True;self.cancel.set();self.credentials=None
         if self.job:self.after_cancel(self.job);self.job=None

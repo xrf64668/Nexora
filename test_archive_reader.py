@@ -6,7 +6,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from archive_reader import list_archive, filter_entries
+from archive_reader import list_archive, filter_entries, RangeReader, NoAuthRedirect
 
 class ArchiveTests(unittest.TestCase):
     def test_local_and_remote(self):
@@ -42,3 +42,12 @@ class ArchiveTests(unittest.TestCase):
                     self.assertTrue(all(requests))
                     with self.assertRaises(OSError):list_archive(url+"/no-range",True)
                 finally:server.shutdown();thread.join()
+
+    def test_auth_rejects_http(self):
+        with self.assertRaises(ValueError):
+            RangeReader("http://example.invalid/archive.zip",credentials=("user","password"))
+    def test_authenticated_redirect_rejected(self):
+        from urllib.request import Request
+        from urllib.error import HTTPError
+        with self.assertRaises(HTTPError):
+            NoAuthRedirect().redirect_request(Request("https://example.invalid/a"),None,302,"Found",{},"https://other.invalid/b")
