@@ -33,6 +33,7 @@ class HexPage(ctk.CTkFrame):
         self.cursor = None
         self.side = 0
         self.top_row = 0
+        self.bytes_per_row = ROW_BYTES
         self.operations = {}
         self.results = queue.Queue()
         self.poll_id = None
@@ -106,10 +107,12 @@ class HexPage(ctk.CTkFrame):
         self.canvas.bind("<MouseWheel>", self.mouse_wheel)
         self.canvas.bind("<Button-4>", self.mouse_wheel)
         self.canvas.bind("<Button-5>", self.mouse_wheel)
-        for key, amount in (("Left", -1), ("Right", 1), ("Up", -ROW_BYTES), ("Down", ROW_BYTES)):
+        for key, amount in (("Left", -1), ("Right", 1)):
             self.canvas.bind(f"<{key}>", lambda _, delta=amount: self.move_cursor(delta))
-        self.canvas.bind("<Prior>", lambda _: self.move_cursor(-self.visible_rows * ROW_BYTES))
-        self.canvas.bind("<Next>", lambda _: self.move_cursor(self.visible_rows * ROW_BYTES))
+        self.canvas.bind("<Up>", lambda _: self.move_cursor(-self.bytes_per_row))
+        self.canvas.bind("<Down>", lambda _: self.move_cursor(self.bytes_per_row))
+        self.canvas.bind("<Prior>", lambda _: self.move_cursor(-self.visible_rows * self.bytes_per_row))
+        self.canvas.bind("<Next>", lambda _: self.move_cursor(self.visible_rows * self.bytes_per_row))
         self.canvas.bind("<Control-c>", self.copy_byte)
         self.canvas.bind("<Command-c>", self.copy_byte)
         try:
@@ -141,29 +144,25 @@ class HexPage(ctk.CTkFrame):
 
     @property
     def row_count(self):
-        return (self.size + ROW_BYTES - 1) // ROW_BYTES
+        return (self.size + self.bytes_per_row - 1) // self.bytes_per_row
 
     @property
     def visible_rows(self):
         height = self.canvas.winfo_height() - self.header_height
-        return max(1, height // (self.row_height * max(1, len(self.files))))
+        return max(1, height // self.row_height)
 
     def sync_controls(self):
         self.compare_button.configure(state="normal" if self.files else "disabled")
         if len(self.files) == 2:
             self.clear_button.pack(side="right", before=self.compare_button, padx=(6, 0))
             self.diff_bar.grid()
+            self.file_line.grid_remove()
         else:
             self.clear_button.pack_forget()
             self.diff_bar.grid_remove()
-        names = []
-        for idx, doc in enumerate(self.files):
-            name = doc.path.name
-            if len(name) > 58:
-                name = name[:36] + "…" + name[-20:]
-            prefix = ("A  " if idx == 0 else "B  ") if len(self.files) == 2 else ""
-            names.append(f"{prefix}{name}    {human(doc.size)}")
-        self.file_line.configure(text="\n".join(names))
+            self.file_line.grid()
+            caption = self.file_caption(self.files[0], max(self.winfo_width() - 50, 400)) if self.files else ""
+            self.file_line.configure(text=caption)
         self.render()
         self.update_inspector()
 
@@ -228,54 +227,83 @@ class HexPage(ctk.CTkFrame):
         text = "文件内容相同" if not any(result) else f"不同 {changed:,} B   ·   仅 A {only_a:,} B   ·   仅 B {only_b:,} B"
         self.diff_status.configure(text=text)
 
+    def file_caption(self, doc, width, prefix=""):
+        name = doc.path.name
+        suffix = f"   {human(doc.size)}"
+        if self.font.measure(prefix + name + suffix) <= width:
+            return prefix + name + suffix
+        tail = name[-10:]
+        start = name[:-10]
+        while start and self.font.measure(prefix + start + "…" + tail + suffix) > width:
+            start = start[:-2]
+        return prefix + start + "…" + tail + suffix
+
     def render(self):
         palette = PALETTES[ctk.get_appearance_mode().lower()]
         bg, header, text, offset_color, ascii_color, changed, only_a, only_b, accent = palette
         c = self.canvas
         c.configure(background=bg)
         c.delete("all")
-        if not self.files or not self.size:
-            if self.files:
-                message = "空文件 · 0 B"
-            else:
-                message = "拖入文件，或同时拖入两个文件对比" if self.drop_enabled else "点击「打开文件」选择二进制文件"
+        if not self.files:
+            message = "拖入文件，或同时拖入两个文件对比" if self.drop_enabled else "点击「打开文件」选择二进制文件"
             c.create_text(max(c.winfo_width(), 1) / 2, max(c.winfo_height(), 1) / 2,
                           text=message, fill=offset_color, font=("TkDefaultFont", 14))
             c.configure(scrollregion=(0, 0, c.winfo_width(), c.winfo_height()))
             self.vscroll.set(0, 1)
             return
-        self.top_row = min(self.top_row, max(0, self.row_count - self.visible_rows))
-        start = self.top_row * ROW_BYTES
-        length = self.visible_rows * ROW_BYTES
+        compare = len(self.files) == 2
+        digits = max(8, len(f"{max(self.size - 1, 0):X}"))
+        self.hex_x = 10 + (digits + 1) * self.cell
+        full_width = self.hex_x + (ROW_BYTES * 4 + 2) * self.cell
+        old_top = self.top_row * self.bytes_per_row
+        self.bytes_per_row = ROW_BYTES // 2 if compare and c.winfo_width() < full_width * 2 else ROW_BYTES
+        self.header_height = self.row_height * (2 if compare else 1) + 8
+        self.top_row = min(old_top // self.bytes_per_row, max(0, self.row_count - self.visible_rows))
+        self.ascii_x = self.hex_x + (self.bytes_per_row * 3 + 1) * self.cell
+        content_width = self.ascii_x + (self.bytes_per_row + 1) * self.cell
+        self.pane_width = max(content_width, c.winfo_width() // len(self.files))
+        width = self.pane_width * len(self.files)
+        start = self.top_row * self.bytes_per_row
+        length = self.visible_rows * self.bytes_per_row
         try:
             chunks = [doc.read(start, length) for doc in self.files]
         except OSError as exc:
             self.note.configure(text=str(exc))
             return
-        digits = max(8, len(f"{self.size - 1:X}"))
-        self.hex_x = 16 + (digits + 5) * self.cell
-        self.ascii_x = self.hex_x + (ROW_BYTES * 3 + 2) * self.cell
-        width = max(c.winfo_width(), self.ascii_x + (ROW_BYTES + 2) * self.cell)
         c.configure(scrollregion=(0, 0, width, c.winfo_height()))
         c.create_rectangle(0, 0, width, self.header_height, fill=header, width=0)
-        self.draw_text(14, self.header_height / 2, "偏移", offset_color)
-        for i in range(ROW_BYTES):
-            self.draw_text(self.hex_x + i * self.cell * 3, self.header_height / 2, f"{i:02X}", offset_color)
-        self.draw_text(self.ascii_x, self.header_height / 2, "ASCII", offset_color)
-        c.create_line(self.ascii_x - self.cell, 0, self.ascii_x - self.cell, c.winfo_height(), fill=header)
+        y = self.header_height - self.row_height / 2 - 3
+        for side, doc in enumerate(self.files):
+            origin = side * self.pane_width
+            if compare:
+                title = self.file_caption(doc, self.pane_width - 20, prefix=f"{'AB'[side]}  ")
+                self.draw_text(origin + 10, self.row_height / 2 + 3, title, text)
+            self.draw_text(origin + 10, y, "偏移", offset_color)
+            for i in range(self.bytes_per_row):
+                self.draw_text(origin + self.hex_x + i * self.cell * 3, y, f"{i:02X}", offset_color)
+            self.draw_text(origin + self.ascii_x, y, "ASCII", offset_color)
+            ascii_divider = origin + self.ascii_x - self.cell
+            c.create_line(ascii_divider, self.header_height, ascii_divider, c.winfo_height(), fill=header)
+        if compare:
+            c.create_line(self.pane_width, 0, self.pane_width, c.winfo_height(), fill=offset_color)
+        if not self.row_count:
+            for side in range(len(self.files)):
+                self.draw_text(side * self.pane_width + 10, self.header_height + self.row_height, "空文件", offset_color)
+            self.vscroll.set(0, 1)
+            return
         for row in range(min(self.visible_rows, self.row_count - self.top_row)):
-            base = row * ROW_BYTES
+            base = row * self.bytes_per_row
+            y = self.header_height + row * self.row_height + self.row_height / 2
             for side, data in enumerate(chunks):
-                y = self.header_height + (row * len(chunks) + side) * self.row_height + self.row_height / 2
-                prefix = f"{'AB'[side]}  " if len(chunks) == 2 else ""
-                self.draw_text(14, y, f"{prefix}{start + base:0{digits}X}", offset_color)
-                values = data[base:base + ROW_BYTES]
+                origin = side * self.pane_width
+                self.draw_text(origin + 10, y, f"{start + base:0{digits}X}", offset_color)
+                values = data[base:base + self.bytes_per_row]
                 for col, value in enumerate(values):
                     index = base + col
-                    x = self.hex_x + col * self.cell * 3
-                    ascii_x = self.ascii_x + col * self.cell
+                    x = origin + self.hex_x + col * self.cell * 3
+                    ascii_x = origin + self.ascii_x + col * self.cell
                     fill = ""
-                    if len(chunks) == 2:
+                    if compare:
                         other = chunks[1 - side]
                         if index >= len(other):
                             fill = only_a if side == 0 else only_b
@@ -287,11 +315,8 @@ class HexPage(ctk.CTkFrame):
                             c.create_rectangle(left - 1, y - self.row_height / 2 + 1, left + cells * self.cell,
                                                y + self.row_height / 2 - 1,
                                                fill=fill, outline=accent if selected else "")
-                self.draw_text(self.hex_x, y, values.hex(" ").upper(), text)
-                self.draw_text(self.ascii_x, y, values.translate(ASCII).decode("ascii"), ascii_color)
-            if len(chunks) == 2:
-                y = self.header_height + (row + 1) * self.row_height * 2
-                c.create_line(0, y, width, y, fill=header)
+                self.draw_text(origin + self.hex_x, y, values.hex(" ").upper(), text)
+                self.draw_text(origin + self.ascii_x, y, values.translate(ASCII).decode("ascii"), ascii_color)
         self.vscroll.set(self.top_row / self.row_count, min(1, (self.top_row + self.visible_rows) / self.row_count))
 
     def draw_text(self, x, y, value, color):
@@ -323,13 +348,16 @@ class HexPage(ctk.CTkFrame):
         self.canvas.focus_set()
         if not self.size or event.y < self.header_height:
             return
-        row, side = divmod((event.y - self.header_height) // self.row_height, len(self.files))
+        row = (event.y - self.header_height) // self.row_height
         if row >= self.visible_rows:
             return
-        x = self.canvas.canvasx(event.x)
+        side, x = divmod(self.canvas.canvasx(event.x), self.pane_width)
+        side = int(side)
+        if not 0 <= side < len(self.files):
+            return
         col = int((x - self.ascii_x) // self.cell) if x >= self.ascii_x else int((x - self.hex_x) // (3 * self.cell))
-        offset = (self.top_row + row) * ROW_BYTES + col
-        if 0 <= col < ROW_BYTES and 0 <= offset < self.files[side].size:
+        offset = (self.top_row + row) * self.bytes_per_row + col
+        if 0 <= col < self.bytes_per_row and 0 <= offset < self.files[side].size:
             self.select_offset(offset, side)
 
     def select_offset(self, offset, side=None):
@@ -340,7 +368,7 @@ class HexPage(ctk.CTkFrame):
             self.side = side
         if offset >= self.files[self.side].size and len(self.files) == 2:
             self.side = 1 - self.side
-        row = offset // ROW_BYTES
+        row = offset // self.bytes_per_row
         if row < self.top_row:
             self.top_row = row
         elif row >= self.top_row + self.visible_rows:
@@ -350,7 +378,7 @@ class HexPage(ctk.CTkFrame):
 
     def move_cursor(self, delta):
         if self.size:
-            start = self.cursor if self.cursor is not None else self.top_row * ROW_BYTES
+            start = self.cursor if self.cursor is not None else self.top_row * self.bytes_per_row
             self.select_offset(min(self.size - 1, max(0, start + delta)))
         return "break"
 

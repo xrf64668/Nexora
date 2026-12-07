@@ -694,9 +694,17 @@ if __name__=="__main__":
                 assert hex_page.drop(SimpleNamespace(data=root.tk.call("list",str(first_bin),str(second_bin))))=="copy"
                 wait_for(lambda:"仅 B 1 B" in hex_page.diff_status.cget("text"),"Binary comparison did not finish")
                 assert "不同 1 B" in hex_page.diff_status.cget("text")
+                positions={hex_page.canvas.itemcget(item,"text"):hex_page.canvas.coords(item)
+                           for item in hex_page.canvas.find_all() if hex_page.canvas.type(item)=="text"}
+                row_a=next(pos for text,pos in positions.items() if text.startswith("41 42 43 00"))
+                row_b=next(pos for text,pos in positions.items() if text.startswith("41 5A 43 00"))
+                assert row_a[0]<row_b[0] and row_a[1]==row_b[1]
                 hex_page.jump_difference(False)
                 wait_for(lambda:hex_page.cursor==1,"Could not jump to first difference")
                 assert "字节 42" in hex_page.inspector_heading.cget("text")
+                hex_page.select_at(SimpleNamespace(x=hex_page.pane_width+hex_page.hex_x+hex_page.cell*3,
+                                                   y=hex_page.header_height+hex_page.row_height//2))
+                assert hex_page.cursor==1 and "字节 5A" in hex_page.inspector_heading.cget("text")
                 hex_page.jump_difference(False)
                 wait_for(lambda:hex_page.cursor==36,"Could not jump to the extra byte")
                 assert "字节 21" in hex_page.inspector_heading.cget("text")
@@ -708,6 +716,7 @@ if __name__=="__main__":
                 assert "00000000" in [hex_page.canvas.itemcget(i,"text") for i in hex_page.canvas.find_all()
                                       if hex_page.canvas.type(i)=="text"]
                 report["hex_drag_and_bindiff"]=True
+                report["hex_side_by_side"]=True
                 import zipfile
                 document_zip=Path(folder)/"docs.zip"
                 with zipfile.ZipFile(document_zip,"w") as z:z.writestr("example.txt","hello")
