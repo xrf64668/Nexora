@@ -14,6 +14,8 @@ Nexora 是模块化、多功能桌面工具工作台。
 
 打开 PzbFlow，粘贴在线 ZIP 或 IPSW 地址后点击「解析」。用 Ctrl（Windows）或 Command（macOS）点选多个文件，也可用 Shift 选择连续文件。点击「下载所选」并选择本机目录，文件默认直接保存到该目录。勾选「保留目录结构」可按压缩包内的路径保存。源站需支持 HTTP Range，下载只获取所选文件，已存在的同名文件会自动编号。
 
+下载时，底部显示整批进度和当前文件的已下载大小、总大小及百分比。文件列表的「下载进度」列保留每项的完成、失败或取消状态。
+
 ## 发布
 
 在 [GitHub Releases](https://github.com/xrf64668/Nexora/releases/latest) 下载 macOS Apple Silicon、macOS Intel 或 Windows x64 安装包。三个平台通过单元测试、下载引擎校验和 UI 自检后，GitHub Actions 会发布新版本。

@@ -683,11 +683,15 @@ if __name__=="__main__":
                 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
                 import io
                 remote_data=io.BytesIO()
+                firmware_payload=b"diagnostic"*524288
                 with zipfile.ZipFile(remote_data,"w") as z:
                     z.writestr("0007",b"numeric filename")
                     z.writestr("unselected.im4p",b"skip")
-                    z.writestr("Firmware/diags.img4",b"diagnostic")
+                    z.writestr("Firmware/diags.img4",firmware_payload)
+                    firmware_end=remote_data.tell()
+                firmware_start=firmware_end-len(firmware_payload)
                 payload=remote_data.getvalue()
+                resume_firmware=threading.Event()
                 class RangeHandler(BaseHTTPRequestHandler):
                     def log_message(self,*args):pass
                     def do_GET(self):
@@ -695,6 +699,8 @@ if __name__=="__main__":
                             start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
                             if not 0<=start<=end<len(payload):raise ValueError()
                         except (KeyError,ValueError):self.send_error(416);return
+                        if firmware_start<start<firmware_end and not resume_firmware.wait(8):
+                            self.send_error(503);return
                         self.send_response(206)
                         self.send_header("Content-Range",f"bytes {start}-{end}/{len(payload)}")
                         self.send_header("Content-Length",str(end-start+1))
@@ -722,13 +728,28 @@ if __name__=="__main__":
                         try:
                             app.native_dialog=lambda function,*args,**kwargs: str(remote_target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
                             archive.extract_button.invoke()
+                            assert archive.tree.set(first,"download")=="等待下载"
+                            assert archive.tree.set(third,"download")=="等待下载"
+                            wait_for(lambda:0<archive.file_progress.get()<1 and "diags.img4" in archive.file_progress_label.cget("text"),
+                                     "Current file progress did not advance")
+                            assert archive.tree.set(first,"download")=="已完成"
+                            assert 0<int(archive.tree.set(third,"download").rstrip("%"))<100
+                            resume_firmware.set()
                             wait_for(lambda:not archive.busy,"Remote ZIP download did not finish")
                             assert {p.name:p.read_bytes() for p in remote_target.iterdir()}=={
-                                "0007":b"numeric filename", "diags.img4":b"diagnostic",
+                                "0007":b"numeric filename", "diags.img4":firmware_payload,
                             }
-                        finally:app.native_dialog=original_dialog
+                            assert archive.tree.set(third,"download")=="已完成"
+                            assert not archive.current_download.grid_info()
+                            archive.set_directory("Firmware")
+                            firmware_row,=archive.tree.get_children()
+                            assert archive.tree.set(firmware_row,"download")=="已完成"
+                        finally:
+                            resume_firmware.set()
+                            app.native_dialog=original_dialog
                     finally:server.shutdown();server_thread.join()
                 report["remote_pzb_get_saved"]=True
+                report["remote_per_file_progress"]=True
                 archive.tree.selection_remove(*archive.tree.selection());root.update()
                 assert archive.extract_button.cget("state")=="disabled"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"

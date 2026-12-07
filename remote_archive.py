@@ -2,10 +2,19 @@
 import stat
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from archive_reader import RangeReader
 from local_documents import safe_file_parts, safe_parent
+
+
+@dataclass(frozen=True)
+class FileDownloadProgress:
+    name: str
+    downloaded: int
+    size: int
+    status: str
 
 
 def selected_remote_files(entries, selected):
@@ -21,7 +30,7 @@ def selected_remote_files(entries, selected):
 
 
 def download_remote_files(url, selected, directory, progress, cancel, preserve=False,
-                          credentials=None, ca_file=None, expected_version=None):
+                          credentials=None, ca_file=None, expected_version=None, file_progress=None):
     """Stream selected members to a chosen directory, checking ZIP CRC and never overwriting."""
     destination = Path(directory).resolve()
     if not destination.is_dir():
@@ -37,15 +46,19 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
             raise OSError("远程文件已变化，请重新解析。")
         infos = {name: archive.getinfo(name) for name in names if name in archive.NameToInfo}
         total_bytes = sum(info.file_size for info in infos.values())
-        last_update = 0.0
         for index, name in enumerate(names):
             if cancel.is_set():
                 break
             output = None
+            info = infos.get(name)
+            size = info.file_size if info is not None else 0
+            count = 0
+            last_update = 0.0
+            if file_progress is not None:
+                file_progress(FileDownloadProgress(name, count, size, "downloading"))
             try:
-                if name not in infos:
+                if info is None:
                     raise ValueError("压缩包中找不到该文件")
-                info = infos[name]
                 parts = safe_file_parts(name)
                 mode = stat.S_IFMT(info.external_attr >> 16)
                 if not parts or info.is_dir() or mode not in (0, stat.S_IFREG) or info.flag_bits & 1:
@@ -62,7 +75,6 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                     except FileExistsError:
                         candidate = parent / f"{base.stem} ({number}){base.suffix}"
                         number += 1
-                count = 0
                 reader.block_size = 0
                 try:
                     with out, archive.open(info) as source:
@@ -75,16 +87,18 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                             chunk = source.read(1024 * 1024)
                             if not chunk:
                                 break
-                            count += len(chunk)
-                            if count > info.file_size:
+                            if count + len(chunk) > size:
                                 raise ValueError("文件大小不一致")
                             out.write(chunk)
+                            count += len(chunk)
                             done_bytes += len(chunk)
                             now = time.monotonic()
                             if now - last_update >= 0.15:
                                 progress(index, len(names), done_bytes, total_bytes)
+                                if file_progress is not None:
+                                    file_progress(FileDownloadProgress(name, count, size, "downloading"))
                                 last_update = now
-                        if count != info.file_size:
+                        if count != size:
                             raise ValueError("文件大小不一致")
                 finally:
                     reader.read_ahead_end = None
@@ -99,7 +113,14 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                     except OSError as cleanup_error:
                         exc = OSError(f"{exc}；清理未完成文件失败：{cleanup_error}")
                 if isinstance(exc, InterruptedError) and cancel.is_set():
+                    if file_progress is not None:
+                        file_progress(FileDownloadProgress(name, count, size, "cancelled"))
                     break
                 failed.append((name, str(exc)))
+                status = "failed"
+            else:
+                status = "completed"
+            if file_progress is not None:
+                file_progress(FileDownloadProgress(name, count, size, status))
             progress(index + 1, len(names), done_bytes, total_bytes)
     return succeeded, failed

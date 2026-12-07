@@ -52,7 +52,9 @@ class RemoteArchiveTests(unittest.TestCase):
                 names=selected_remote_files(entries,["BuildManifest.plist","firmware/"])
                 self.assertEqual(names,["BuildManifest.plist","firmware/diags.img4"])
                 progress=[]
-                ok,failed=download_remote_files(url,names,out,lambda *v:progress.append(v),threading.Event(),preserve=True)
+                file_updates=[]
+                ok,failed=download_remote_files(url,names,out,lambda *v:progress.append(v),threading.Event(),
+                                                preserve=True,file_progress=file_updates.append)
                 self.assertEqual((len(ok),failed),(2,[]))
                 self.assertEqual((out/"BuildManifest.plist").read_bytes(),b"old")
                 self.assertEqual((out/"BuildManifest (1).plist").read_bytes(),b"manifest")
@@ -60,6 +62,10 @@ class RemoteArchiveTests(unittest.TestCase):
                 self.assertFalse((out/"not-selected.bin").exists())
                 self.assertFalse((out/"firmware/escape.img4").exists())
                 self.assertEqual(progress[-1],(2,2,18,18))
+                self.assertEqual([(p.name,p.downloaded,p.size) for p in file_updates if p.status=="completed"],
+                                 [("BuildManifest.plist",8,8),("firmware/diags.img4",10,10)])
+                self.assertEqual([(p.name,p.downloaded) for p in file_updates if p.downloaded==0],
+                                 [("BuildManifest.plist",0),("firmware/diags.img4",0)])
                 self.assertFalse(any(start < skipped_end and end >= skipped_start for start,end in ranges))
             self.serve_zip(payload,run)
 
@@ -75,14 +81,18 @@ class RemoteArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             out=Path(folder)/"output";out.mkdir();cancel=threading.Event()
             def run(url,ranges):
+                file_updates=[]
                 def progress(n,total,done,size):
                     if done>=1024*1024:cancel.set()
-                ok,failed=download_remote_files(url,["../escape.bin","link.bin","large.bin","later.txt"],out,progress,cancel)
+                ok,failed=download_remote_files(url,["../escape.bin","link.bin","large.bin","later.txt"],out,
+                                                progress,cancel,file_progress=file_updates.append)
                 self.assertEqual(ok,[])
                 self.assertEqual([name for name,_ in failed],["../escape.bin","link.bin"])
                 self.assertFalse((out/"large.bin").exists())
                 self.assertFalse((out/"later.txt").exists())
                 self.assertFalse((Path(folder)/"escape.bin").exists())
+                states=[(p.name,p.status) for p in file_updates if p.status!="downloading"]
+                self.assertEqual(states,[("../escape.bin","failed"),("link.bin","failed"),("large.bin","cancelled")])
             self.serve_zip(buffer.getvalue(),run)
 
     def test_crc_failure_removes_incomplete_output(self):
@@ -115,12 +125,18 @@ class RemoteArchiveTests(unittest.TestCase):
             def run(url,ranges):
                 names=selected_remote_files(list_archive(url,True),["selected.img4"])
                 ranges.clear()
-                ok,failed=download_remote_files(url,names,folder,lambda *v:None,threading.Event())
+                file_updates=[]
+                ok,failed=download_remote_files(url,names,folder,lambda *v:None,threading.Event(),
+                                                file_progress=file_updates.append)
                 self.assertEqual((len(ok),failed),(1,[]))
                 self.assertEqual(hashlib.sha256(Path(ok[0]).read_bytes()).digest(),hashlib.sha256(wanted).digest())
                 self.assertFalse((Path(folder)/"unselected.bin").exists())
                 self.assertLess(len(ranges),12)
                 self.assertFalse(any(start<=neighbor_middle<=end for start,end in ranges))
+                self.assertTrue(any(0 < p.downloaded < p.size for p in file_updates))
+                downloaded=[p.downloaded for p in file_updates]
+                self.assertEqual(downloaded,sorted(downloaded))
+                self.assertEqual(file_updates[-1].status,"completed")
             self.serve_zip(payload,run)
 
     def test_download_rejects_changed_archive_after_listing(self):

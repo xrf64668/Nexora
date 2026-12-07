@@ -5,9 +5,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 import customtkinter as ctk
 from archive_reader import list_archive, list_remote_archive, filter_entries, filter_directory
+from engine import human
 from pzb_release import check_latest
 from local_documents import extract_documents, selected_documents
 from remote_archive import download_remote_files, selected_remote_files
+
+ARCHIVE_COLUMNS = ("path", "size", "compressed")
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
@@ -15,6 +18,8 @@ class ArchivePage(ctk.CTkFrame):
         self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
         self.remote_version = None
         self.tree_paths = {}
+        self.tree_items = {}
+        self.download_status = {}
         self.version_file=self.app.store/"pzb-upstream.json"
         try:self.upstream_build=int(json.loads(self.version_file.read_text(encoding="utf-8"))["build"])
         except (OSError,ValueError,KeyError,TypeError):pass
@@ -52,8 +57,8 @@ class ArchivePage(ctk.CTkFrame):
         frame=ctk.CTkFrame(self,fg_color="transparent")
         frame.grid(row=5,column=0,sticky="nsew",padx=26,pady=4)
         frame.grid_columnconfigure(0,weight=1);frame.grid_rowconfigure(0,weight=1)
-        self.tree=ttk.Treeview(frame,columns=("path","size","compressed"),show="headings",selectmode="extended")
-        for k,t,w in (("path","文件路径",390),("size","原始字节",100),("compressed","压缩字节",100)):
+        self.tree=ttk.Treeview(frame,columns=(*ARCHIVE_COLUMNS,"download"),displaycolumns=ARCHIVE_COLUMNS,show="headings",selectmode="extended")
+        for k,t,w in (("path","文件路径",390),("size","原始字节",100),("compressed","压缩字节",100),("download","下载进度",100)):
             self.tree.heading(k,text=t);self.tree.column(k,width=w,minwidth=70,stretch=k=="path")
         self.tree.grid(row=0,column=0,sticky="nsew")
         self.tree.bind("<Double-1>",self.enter_directory)
@@ -75,6 +80,12 @@ class ArchivePage(ctk.CTkFrame):
         self.cancel_button=ctk.CTkButton(bottom,text="取消",width=66,command=self.cancel_extraction)
         self.cancel_button.grid(row=0,column=4,padx=(8,0));self.cancel_button.grid_remove()
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
+        self.current_download = ctk.CTkFrame(self, fg_color="transparent")
+        self.current_download.grid_columnconfigure(0, weight=1)
+        self.file_progress_label = ctk.CTkLabel(self.current_download, text="", anchor="w")
+        self.file_progress_label.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.file_progress = ctk.CTkProgressBar(self.current_download)
+        self.file_progress.grid(row=1, column=0, sticky="ew")
         self.preserve_structure=ctk.BooleanVar(value=True)
         self.remote_preserve_structure=ctk.BooleanVar(value=False)
         self.preserve_checkbox=ctk.CTkCheckBox(bottom,text="保留目录结构",variable=self.preserve_structure)
@@ -168,6 +179,24 @@ class ArchivePage(ctk.CTkFrame):
         if selected:
             self.clipboard_clear();self.clipboard_append("\n".join(selected))
             self.status.configure(text=f"已复制 {len(selected)} 条路径")
+    def set_download_status(self, path, status):
+        self.download_status[path] = status
+        for item in self.tree_items.get(path, ()):
+            self.tree.set(item, "download", status)
+    def update_file_progress(self, progress):
+        fraction = progress.downloaded / progress.size if progress.size else 0
+        if progress.status == "completed":
+            fraction = 1
+        if progress.status == "downloading":
+            status = f"{int(fraction * 100)}%"
+        else:
+            status = {"completed": "已完成", "failed": "失败", "cancelled": "已取消"}[progress.status]
+        self.set_download_status(progress.name, status)
+        name = progress.name.rsplit("/", 1)[-1]
+        if len(name) > 72:
+            name = f"{name[:44]}…{name[-24:]}"
+        self.file_progress.set(fraction)
+        self.file_progress_label.configure(text=f"当前文件 · {name} · {human(progress.downloaded)} / {human(progress.size)} · {status}")
     def extract_selected(self):
         if self.busy or not (self.local_source or self.remote_source):return
         selected=self.selected_paths();remote=bool(self.remote_source)
@@ -188,7 +217,15 @@ class ArchivePage(ctk.CTkFrame):
         self.busy=True;self.cancel.clear();self.update_selection()
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
         self.cancel_button.configure(state="normal",text="取消");self.cancel_button.grid()
-        self.progress.set(0);self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
+        self.progress.set(0);self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,6 if remote else 12))
+        if remote:
+            self.download_status = dict.fromkeys(names, "等待下载")
+            self.tree.configure(displaycolumns="#all")
+            for item, path in self.tree_paths.items():
+                self.tree.set(item, "download", self.download_status.get(path, ""))
+            self.file_progress.set(0)
+            self.file_progress_label.configure(text="等待文件数据…")
+            self.current_download.grid(row=8, column=0, sticky="ew", padx=26, pady=(0, 12))
         self.status.configure(text=f"正在{'下载' if remote else '解压'} {len(names)} 个文件…")
         def progress(*value):
             self.extraction.put(("progress",value))
@@ -197,7 +234,8 @@ class ArchivePage(ctk.CTkFrame):
                 if remote:
                     result=download_remote_files(source,names,directory,progress,self.cancel,
                                                  preserve=preserve,credentials=credentials,ca_file=ca_file,
-                                                 expected_version=remote_version)
+                                                 expected_version=remote_version,
+                                                 file_progress=lambda value: self.extraction.put(("file_progress",value)))
                 else:
                     result=extract_documents(source,names,directory,progress,self.cancel,preserve=preserve)
                 self.extraction.put(("done",result))
@@ -214,15 +252,23 @@ class ArchivePage(ctk.CTkFrame):
             try:kind,result=self.extraction.get_nowait()
             except queue.Empty:
                 self.after(100,self.poll_extraction);return
+            if kind=="file_progress":
+                self.update_file_progress(result)
+                continue
             if kind=="progress":
                 if len(result)==4:
                     n,total,done,size=result
                     self.progress.set(done/size if size else n/max(1,total))
-                    self.status.configure(text=f"下载中 {n}/{total} · {done/1048576:.1f}/{size/1048576:.1f} MB")
+                    self.status.configure(text=f"总进度 {n}/{total} · {human(done)} / {human(size)}")
                 else:
                     n,total=result;self.progress.set(n/max(1,total));self.status.configure(text=f"解压中 {n}/{total}")
                 continue
             self.busy=False;self.progress.grid_remove();self.cancel_button.grid_remove()
+            self.current_download.grid_remove()
+            pending_status = "已取消" if self.cancel.is_set() else "未下载"
+            for path, status in self.download_status.items():
+                if status == "等待下载":
+                    self.set_download_status(path, pending_status)
             self.remote_button.configure(state="normal");self.local_button.configure(state="normal");self.update_selection()
             if kind=="done":
                 successful,failed=result;prefix="已取消 · " if self.cancel.is_set() else ""
@@ -249,6 +295,8 @@ class ArchivePage(ctk.CTkFrame):
             self.status.configure(text=str(exc));return
         self.busy=True
         self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
+        self.download_status.clear()
+        self.tree.configure(displaycolumns=ARCHIVE_COLUMNS)
         self.pending_local=None if remote else source;self.pending_remote=source if remote else None
         self.rows=[];self.path_entry.delete(0,"end");self.render();self.status.configure(text="解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
@@ -280,10 +328,13 @@ class ArchivePage(ctk.CTkFrame):
         except re.error:self.status.configure(text="正则表达式无效");return
         self.tree.delete(*self.tree.get_children())
         self.tree_paths.clear()
+        self.tree_items.clear()
         for path,size,compressed,directory in visible[:10000]:
-            item=self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed))
+            item=self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed,self.download_status.get(path,"")))
             self.tree_paths[item]=path
-        self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP · 可解压普通文档" if self.local_source else " · 远程 ZIP · 可下载所选文件" if self.remote_source else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
+            self.tree_items.setdefault(path, []).append(item)
+        if not self.busy:
+            self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP · 可解压普通文档" if self.local_source else " · 远程 ZIP · 可下载所选文件" if self.remote_source else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
         self.update_selection()
     def shutdown(self):
         self.closed=True;self.cancel.set();self.credentials=None
