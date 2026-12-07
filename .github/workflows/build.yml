@@ -57,10 +57,10 @@ jobs:
           for file in "${files[@]}"; do
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
           done
-          if ! gh release view nexora-v1.0.4 > /dev/null 2>&1; then
-            gh release create nexora-v1.0.4 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.4" --notes "Local document folder extraction with optional preserved paths; read-only remote ZIP browser HTTPS authentication and trusted CA settings. No TLS bypass or remote selective extraction."
+          if ! gh release view nexora-v1.0.5 > /dev/null 2>&1; then
+            gh release create nexora-v1.0.5 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.5" --notes "PzbFlow upstream version-check fallback and accurate error messages; local/remote mode labels and native local document save verification. Remote directory browsing remains read-only."
           fi
           for file in "${files[@]}"; do
-            gh release upload nexora-v1.0.4 "$file" "$file.sha256" --clobber
+            gh release upload nexora-v1.0.5 "$file" "$file.sha256" --clobber
           done
-          gh release edit nexora-v1.0.4 --draft=false --latest
+          gh release edit nexora-v1.0.5 --draft=false --latest

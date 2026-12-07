@@ -67,7 +67,7 @@ class ArchivePage(ctk.CTkFrame):
         self.status.grid(row=0,column=0,sticky="ew")
         ctk.CTkButton(bottom,text="全选",width=65,command=self.select_all).grid(row=0,column=1,padx=4)
         ctk.CTkButton(bottom,text="复制路径",width=90,command=self.copy_path).grid(row=0,column=2,padx=4)
-        self.extract_button=ctk.CTkButton(bottom,text="解压所选",width=106,command=self.extract_selected,state="disabled")
+        self.extract_button=ctk.CTkButton(bottom,text="本地解压",width=106,command=self.extract_selected,state="disabled")
         self.extract_button.grid(row=0,column=3,padx=(4,0))
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
         self.preserve_structure=ctk.BooleanVar(value=True)
@@ -124,6 +124,7 @@ class ArchivePage(ctk.CTkFrame):
         self.checking_upstream=False;self.upstream_button.configure(state="normal",text="检查 pzb 更新")
         if not ok:
             self.upstream_label.configure(text=self.upstream_text()+" · 检查失败")
+            self.app.native_dialog(messagebox.showwarning,"pzb 更新检测失败",str(result)[:1600],parent=self.app.root)
             return
         previous=self.upstream_build;self.upstream_build=result
         suffix=" · 发现上游新版本" if previous is not None and result>previous else " · 已检查"
@@ -152,7 +153,7 @@ class ArchivePage(ctk.CTkFrame):
         eligible=self.local_source and not self.busy and bool(selected_documents(self.rows,self.selected_paths()))
         if self.local_source:self.preserve_checkbox.grid()
         else:self.preserve_checkbox.grid_remove()
-        self.extract_button.configure(state="normal" if eligible else "disabled")
+        self.extract_button.configure(state="normal" if eligible else "disabled",text="本地解压" if self.local_source else "远程只读" if self.rows else "本地解压")
     def copy_path(self):
         selected=self.selected_paths()
         if selected:
@@ -232,7 +233,7 @@ class ArchivePage(ctk.CTkFrame):
         self.tree.delete(*self.tree.get_children())
         for path,size,compressed,directory in visible[:10000]:
             self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed))
-        self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP" if self.local_source else " · 远程只读" if self.rows else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
+        self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP · 可解压普通文档" if self.local_source else " · 远程仅浏览目录" if self.rows else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
         self.update_selection()
     def shutdown(self):
         self.closed=True;self.cancel.set();self.credentials=None

@@ -313,7 +313,7 @@ class App:
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
         self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
         self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
-        label(side,"v1.0.4",11,MUTED).grid(row=15,column=0,pady=(0,18))
+        label(side,"v1.0.5",11,MUTED).grid(row=15,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -670,7 +670,17 @@ if __name__=="__main__":
                 app.show_archive();archive=app.archive_page;archive.start(str(document_zip),False)
                 wait_for(lambda:not archive.busy and len(archive.rows)==1,"Local ZIP listing failed")
                 archive.select_all();assert archive.extract_button.cget("state")=="normal"
+                target=Path(folder)/"local-output";target.mkdir()
+                original_dialog=app.native_dialog
+                try:
+                    app.native_dialog=lambda function,*args,**kwargs: str(target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
+                    archive.extract_selected()
+                    wait_for(lambda:not archive.busy,"Local document extraction did not finish")
+                    assert (target/"example.txt").read_text()=="hello"
+                finally:app.native_dialog=original_dialog
+                report["local_document_saved"]=True
                 archive.local_source=None;archive.update_selection();assert archive.extract_button.cget("state")=="disabled"
+                assert archive.extract_button.cget("text")=="远程只读"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
                 archive.set_directory("missing");assert len(archive.tree.get_children())==0
                 archive.set_directory("");assert len(archive.tree.get_children())==1

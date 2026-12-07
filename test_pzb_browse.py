@@ -1,6 +1,7 @@
 import unittest
 from archive_reader import filter_directory
-from pzb_release import parse_build
+from pzb_release import parse_build, parse_location, check_latest
+from unittest.mock import patch
 
 class PzbBrowseTests(unittest.TestCase):
     def test_directory(self):
@@ -13,3 +14,19 @@ class PzbBrowseTests(unittest.TestCase):
         self.assertEqual(parse_build({"tag_name":"48","draft":False,"prerelease":False}),48)
         for data in ({"tag_name":"invalid"},{"tag_name":"49","draft":True},{"tag_name":"49","prerelease":True},{}):
             with self.assertRaises(ValueError):parse_build(data)
+
+    def test_release_redirect(self):
+        self.assertEqual(parse_location("/tihmstar/partialZipBrowser/releases/tag/48"),48)
+        for location in ("https://example.invalid/tihmstar/partialZipBrowser/releases/tag/48","https://github.com/else/repo/releases/tag/48","https://github.com/tihmstar/partialZipBrowser/releases/tag/beta"):
+            with self.assertRaises(ValueError):parse_location(location)
+    @patch("pzb_release.api_build",return_value=48)
+    @patch("pzb_release.redirect_build",side_effect=OSError("network"))
+    def test_api_fallback(self,redirect,api):
+        self.assertEqual(check_latest(),48)
+        api.assert_called_once()
+    @patch("pzb_release.api_build",side_effect=OSError("offline"))
+    @patch("pzb_release.redirect_build",side_effect=ValueError("bad redirect"))
+    @patch("pzb_release.time.sleep")
+    def test_failure_detail(self,sleep,redirect,api):
+        with self.assertRaisesRegex(RuntimeError,"bad redirect"):
+            check_latest()
