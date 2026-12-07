@@ -297,21 +297,23 @@ class App:
     def build(self):
         r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
-        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(10,weight=1)
-        brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,30))
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(11,weight=1)
+        brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,22))
         label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
-        self.archive_nav=btn(side,"PzbFlow · 压缩包",self.show_archive,width=160);self.archive_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
-        label(side,"FetchFlow · 下载",11,MUTED,"bold").grid(row=3,column=0,sticky="w",padx=20,pady=(16,8))
+        self.fetch_nav=btn(side,"FetchFlow",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
+        self.archive_nav=btn(side,"PzbFlow",self.show_archive,width=160);self.archive_nav.grid(row=3,column=0,padx=14,pady=3,sticky="ew")
+        self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=4,column=0,sticky="w",padx=20,pady=(12,5))
         self.nav={}
         for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
-            b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=39,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
-            b.grid(row=i+4,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
-        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=11,column=0,sticky="ew",padx=18,pady=(8,4))
-        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=12,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.0.1",11,MUTED).grid(row=14,column=0,pady=(0,18))
+            b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=32,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
+            b.grid(row=i+5,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
+        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=12,column=0,sticky="ew",padx=18,pady=(8,4))
+        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
+        label(side,"v1.0.2",11,MUTED).grid(row=15,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -454,6 +456,12 @@ class App:
         nav_signature=(self.page,self.filter,tuple(counts.items()))
         if nav_signature!=self.nav_signature:
             self.nav_signature=nav_signature
+            fetch_active=self.page in ("tasks","logs")
+            for widget in self.fetch_context:
+                if fetch_active:
+                    if not widget.grid_info():widget.grid()
+                elif widget.grid_info():widget.grid_remove()
+            self.fetch_nav.configure(fg_color=SOFT if fetch_active else ("#F0F0F3","#39393E"),text_color=BLUE if fetch_active else TEXT)
             for k,b in self.nav.items():
                 selected=self.page=="tasks" and k==self.filter
                 b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
@@ -637,11 +645,15 @@ if __name__=="__main__":
         try:
             app=App(root,start_worker=False);root.deiconify();root.update()
             assert app.page=="home" and app.home_page.winfo_ismapped()
+            assert all(not w.winfo_ismapped() for w in app.fetch_context)
             app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
+            assert all(not w.winfo_ismapped() for w in app.fetch_context)
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
             assert len(app.tool_images)==2
             report["workspace_navigation"]=True;report["tool_icons"]=True
             app.switch("all");root.update()
+            assert all(w.winfo_ismapped() for w in app.fetch_context)
+            report["contextual_sidebar"]=True
             def wait_for(predicate,message):
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:
