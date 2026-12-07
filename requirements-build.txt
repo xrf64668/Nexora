@@ -2,3 +2,4 @@ pyinstaller>=6.10,<7
 certifi>=2024.8.30
 Pillow>=10,<13
 customtkinter==5.2.2
+tkinterdnd2==0.7.0

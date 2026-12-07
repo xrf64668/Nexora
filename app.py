@@ -4,6 +4,7 @@ from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
 from engine import data_dir, human, eta
+from hexflow import HexPage
 from nexora_version import VERSION
 from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
@@ -257,7 +258,7 @@ class App:
         self.root=root;root.title("Nexora");root.geometry("1120x720");root.minsize(880,640);root.configure(fg_color=BG)
         self.store=data_dir();self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
-        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None
+        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
@@ -298,23 +299,24 @@ class App:
     def build(self):
         r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
-        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(11,weight=1)
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(12,weight=1)
         brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,22))
         label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
         self.fetch_nav=btn(side,"FetchFlow",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
         self.archive_nav=btn(side,"PzbFlow",self.show_archive,width=160);self.archive_nav.grid(row=3,column=0,padx=14,pady=3,sticky="ew")
-        self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=4,column=0,sticky="w",padx=20,pady=(12,5))
+        self.hex_nav=btn(side,"Hex",self.show_hex,width=160);self.hex_nav.grid(row=4,column=0,padx=14,pady=3,sticky="ew")
+        self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=5,column=0,sticky="w",padx=20,pady=(12,5))
         self.nav={}
         for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
             b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=32,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
-            b.grid(row=i+5,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
-        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=12,column=0,sticky="ew",padx=18,pady=(8,4))
-        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
+            b.grid(row=i+6,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
+        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=13,column=0,sticky="ew",padx=18,pady=(8,4))
+        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,9),sticky="ew")
         self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
-        label(side,f"v{VERSION}",11,MUTED).grid(row=15,column=0,pady=(0,18))
+        label(side,f"v{VERSION}",11,MUTED).grid(row=16,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -396,6 +398,7 @@ class App:
         self.task_page.grid_remove()
         if getattr(self,"home_page",None):self.home_page.grid_remove()
         if self.archive_page:self.archive_page.grid_remove()
+        if self.hex_page:self.hex_page.grid_remove()
         if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
     def show_home(self):
         self._hide_pages()
@@ -408,7 +411,8 @@ class App:
             controls.grid(row=1,column=0,sticky="w",padx=26,pady=(0,22))
             grid=ctk.CTkFrame(p,fg_color="transparent");grid.grid(row=2,column=0,sticky="nsew",padx=20)
             cards=[]
-            tools=[("FetchFlow","下载工具","fetch",lambda:self.switch("all")),("PzbFlow","文件工具","archive",self.show_archive)]
+            tools=[("FetchFlow","下载工具","fetch",lambda:self.switch("all")),("PzbFlow","文件工具","archive",self.show_archive),
+                   ("Hex","文件工具","hex",self.show_hex)]
             self.tool_images=[]
             for name,cat,kind,action in tools:
                 image=Image.new("RGBA",(192,192),(0,0,0,0));d=ImageDraw.Draw(image)
@@ -417,12 +421,17 @@ class App:
                     d.line((96,44,96,119),fill="white",width=16)
                     d.line([(64,91),(96,123),(128,91)],fill="white",width=16,joint="curve")
                     d.line([(45,133),(45,147),(147,147),(147,133)],fill="white",width=12,joint="curve")
-                else:
+                elif kind=="archive":
                     d.rounded_rectangle((4,4,188,188),radius=44,fill="#C78B36")
                     d.rounded_rectangle((47,46,145,150),radius=12,outline="white",width=9)
                     for y in range(55,120,15):
                         d.rounded_rectangle((90 if (y//15)%2 else 98,y,105 if (y//15)%2 else 113,y+8),radius=2,fill="white")
                     d.rounded_rectangle((87,125,115,138),radius=4,outline="white",width=5)
+                else:
+                    d.rounded_rectangle((4,4,188,188),radius=44,fill="#266D71")
+                    d.line([(72,61),(42,96),(72,131)],fill="white",width=10,joint="curve")
+                    d.line([(120,61),(150,96),(120,131)],fill="white",width=10,joint="curve")
+                    d.line((106,65,86,128),fill="#AFE3D6",width=9)
                 logo=ctk.CTkImage(light_image=image,dark_image=image,size=(76,76));self.tool_images.append(logo)
                 tile=ctk.CTkButton(grid,text=name,image=logo,compound="top",command=action,
                     width=146,height=146,corner_radius=18,fg_color="transparent",hover_color=CARD,
@@ -442,6 +451,11 @@ class App:
         if self.archive_page is None:self.archive_page=ArchivePage(self.workspace,self)
         self.archive_page.grid(row=0,column=0,sticky="nsew")
         self.page="archive";self.refresh()
+    def show_hex(self):
+        self._hide_pages()
+        if self.hex_page is None:self.hex_page=HexPage(self.workspace,self)
+        self.hex_page.grid(row=0,column=0,sticky="nsew")
+        self.page="hex";self.refresh()
     def switch(self,key):
         self._hide_pages()
         self.page="tasks";self.task_page.grid()
@@ -468,6 +482,7 @@ class App:
                 b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
             self.home_nav.configure(fg_color=SOFT if self.page=="home" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="home" else TEXT)
             self.archive_nav.configure(fg_color=SOFT if self.page=="archive" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="archive" else TEXT)
+            self.hex_nav.configure(fg_color=SOFT if self.page=="hex" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="hex" else TEXT)
             self.log_nav.configure(fg_color=SOFT if self.page=="logs" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="logs" else TEXT)
             self.heading.configure(text=names[self.filter])
         if self.page!="tasks":return
@@ -625,6 +640,7 @@ class App:
         self.closing=True;self.watch_stop.set()
         if self.log_page:self.log_page.deactivate()
         if self.archive_page:self.archive_page.shutdown()
+        if self.hex_page:self.hex_page.shutdown()
         # Hide the desktop immediately; keep the event loop alive until aria2 and
         # state persistence finish. Never detach into an uncontrolled orphan.
         if self.worker:self.worker.log.info("用户关闭窗口，后台安全退出")
@@ -650,7 +666,7 @@ if __name__=="__main__":
             app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
             assert all(not w.winfo_ismapped() for w in app.fetch_context)
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
-            assert len(app.tool_images)==2
+            assert len(app.tool_images)==3
             report["workspace_navigation"]=True;report["tool_icons"]=True
             app.switch("all");root.update()
             assert all(w.winfo_ismapped() for w in app.fetch_context)
@@ -665,6 +681,33 @@ if __name__=="__main__":
             wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Empty list still scrollable")
             report["empty_no_scrollbar"]=True
             with tempfile.TemporaryDirectory() as folder:
+                from types import SimpleNamespace
+                first_bin=Path(folder)/"A 文件.bin";second_bin=Path(folder)/"B 文件.bin"
+                first_bin.write_bytes(b"ABC\x00"+bytes(range(32)))
+                second_bin.write_bytes(b"AZC\x00"+bytes(range(32))+b"!")
+                app.show_hex();root.update();hex_page=app.hex_page
+                assert app.page=="hex" and hex_page.winfo_ismapped()
+                assert all(not w.winfo_ismapped() for w in app.fetch_context)
+                assert hex_page.drop_enabled and hex_page.canvas.bind("<<Drop>>")
+                assert hex_page.drop(SimpleNamespace(data=root.tk.call("list",str(first_bin))))=="copy"
+                assert len(hex_page.files)==1
+                assert hex_page.drop(SimpleNamespace(data=root.tk.call("list",str(first_bin),str(second_bin))))=="copy"
+                wait_for(lambda:"仅 B 1 B" in hex_page.diff_status.cget("text"),"Binary comparison did not finish")
+                assert "不同 1 B" in hex_page.diff_status.cget("text")
+                hex_page.jump_difference(False)
+                wait_for(lambda:hex_page.cursor==1,"Could not jump to first difference")
+                assert "字节 42" in hex_page.inspector_heading.cget("text")
+                hex_page.jump_difference(False)
+                wait_for(lambda:hex_page.cursor==36,"Could not jump to the extra byte")
+                assert "字节 21" in hex_page.inspector_heading.cget("text")
+                hex_page.clear_button.invoke()
+                hex_page.query.insert(0,"41 42 43");hex_page.search(False)
+                wait_for(lambda:hex_page.cursor==0,"Could not find Hex pattern")
+                hex_page.offset.insert(0,"0x10");hex_page.goto_offset()
+                assert hex_page.cursor==16
+                assert "00000000" in [hex_page.canvas.itemcget(i,"text") for i in hex_page.canvas.find_all()
+                                      if hex_page.canvas.type(i)=="text"]
+                report["hex_drag_and_bindiff"]=True
                 import zipfile
                 document_zip=Path(folder)/"docs.zip"
                 with zipfile.ZipFile(document_zip,"w") as z:z.writestr("example.txt","hello")

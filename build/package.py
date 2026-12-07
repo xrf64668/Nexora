@@ -19,7 +19,7 @@ def main():
     finally:
         if source_report.exists():print(source_report.read_text(encoding="utf-8"),flush=True)
     name="Nexora"
-    args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi","--collect-data","customtkinter"]
+    args=[sys.executable,"-m","PyInstaller","--noconfirm","--clean","--windowed","--workpath",str(ROOT/".pyinstaller-work"),"--name",name,"--collect-data","certifi","--collect-data","customtkinter","--copy-metadata","tkinterdnd2"]
     for p in sorted(BIN.iterdir()):
         if p.name=="README.txt": continue
         flag="--add-binary" if p.name=="aria2c" or p.suffix.lower() in (".exe",".dll") else "--add-data"
