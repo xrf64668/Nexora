@@ -57,16 +57,10 @@ jobs:
           for file in "${files[@]}"; do
             sha256sum "$file" | sed "s|artifacts/[^/]*/||" > "$file.sha256"
           done
-          if ! gh release view nexora-v1.0.0 > /dev/null 2>&1; then
-            gh release create nexora-v1.0.0 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.0" --notes "First Nexora release: unified tool home, FetchFlow download manager, PzbFlow local and remote ZIP directory browser. Existing download history is preserved. macOS ad-hoc signed; Windows unsigned."
+          if ! gh release view nexora-v1.0.1 > /dev/null 2>&1; then
+            gh release create nexora-v1.0.1 --draft --target "$GITHUB_SHA" --title "Nexora 1.0.1" --notes "Compact tool launcher with original icons; PzbFlow multi-select, batch path copy, and local document extraction with folder selection. Remote ZIP directory browsing remains read-only. macOS ad-hoc signed; Windows unsigned."
           fi
           for file in "${files[@]}"; do
-            gh release upload nexora-v1.0.0 "$file" "$file.sha256" --clobber
+            gh release upload nexora-v1.0.1 "$file" "$file.sha256" --clobber
           done
-          gh release edit nexora-v1.0.0 --draft=false --latest
-          # Replace the old public installers only after all new assets are uploaded.
-          for tag in v1.4.3 v1.4.2 v1.4.1 v1.4.0 v1.3.3 v1.3.2 v1.3.1 v1.3.0 v1.2.0 v1.1.0; do
-            if gh release view "$tag" > /dev/null 2>&1; then
-              gh release delete "$tag" --yes
-            fi
-          done
+          gh release edit nexora-v1.0.1 --draft=false --latest

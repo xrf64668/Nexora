@@ -2,6 +2,7 @@
 import os, sys, time, threading, queue, webbrowser, subprocess, traceback, uuid, faulthandler, tkinter as tk
 from tkinter import filedialog, messagebox
 from pathlib import Path
+from PIL import Image, ImageDraw
 from engine import data_dir, human, eta
 from tasks import new_task, parse_links
 from runtime import Runtime, tail, redact
@@ -310,7 +311,7 @@ class App:
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=11,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=12,column=0,padx=14,pady=(0,9),sticky="ew")
         self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
-        label(side,"v1.0.0",11,MUTED).grid(row=14,column=0,pady=(0,18))
+        label(side,"v1.0.1",11,MUTED).grid(row=14,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -397,25 +398,39 @@ class App:
         self._hide_pages()
         if not getattr(self,"home_page",None):
             self.home_page=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0)
-            p=self.home_page;p.grid_columnconfigure(0,weight=1);p.grid_columnconfigure(1,weight=1)
-            label(p,"工具首页",28,TEXT,"bold").grid(row=0,column=0,columnspan=2,sticky="w",padx=26,pady=(28,6))
-            label(p,"选择工具，开始工作",14,MUTED).grid(row=1,column=0,columnspan=2,sticky="w",padx=26,pady=(0,24))
+            p=self.home_page;p.grid_columnconfigure(0,weight=1);p.grid_rowconfigure(2,weight=1)
+            label(p,"工具首页",28,TEXT,"bold").grid(row=0,column=0,sticky="w",padx=26,pady=(28,18))
             category=ctk.StringVar(value="全部")
             controls=ctk.CTkSegmentedButton(p,values=["全部","下载工具","文件工具"],variable=category,command=lambda _:render())
-            controls.grid(row=2,column=0,columnspan=2,sticky="w",padx=26,pady=(0,20))
+            controls.grid(row=1,column=0,sticky="w",padx=26,pady=(0,22))
+            grid=ctk.CTkFrame(p,fg_color="transparent");grid.grid(row=2,column=0,sticky="nsew",padx=20)
             cards=[]
-            tools=[("FetchFlow","下载工具","多线程下载 · 断点续传",lambda:self.switch("all")),("PzbFlow","文件工具","远程 ZIP 浏览 · 文件搜索",self.show_archive)]
-            for name,cat,desc,action in tools:
-                card=ctk.CTkFrame(p,fg_color=CARD,border_width=1,border_color=BORDER,corner_radius=16)
-                label(card,cat,12,BLUE,"bold").pack(anchor="w",padx=20,pady=(20,8))
-                label(card,name,23,TEXT,"bold").pack(anchor="w",padx=20)
-                label(card,desc,13,MUTED).pack(anchor="w",padx=20,pady=(6,16))
-                btn(card,"打开工具  →",action,True,width=130).pack(anchor="w",padx=20,pady=(0,20))
-                cards.append((card,cat))
+            tools=[("FetchFlow","下载工具","fetch",lambda:self.switch("all")),("PzbFlow","文件工具","archive",self.show_archive)]
+            self.tool_images=[]
+            for name,cat,kind,action in tools:
+                image=Image.new("RGBA",(192,192),(0,0,0,0));d=ImageDraw.Draw(image)
+                if kind=="fetch":
+                    d.rounded_rectangle((4,4,188,188),radius=44,fill="#2679E8")
+                    d.line((96,44,96,119),fill="white",width=16)
+                    d.line([(64,91),(96,123),(128,91)],fill="white",width=16,joint="curve")
+                    d.line([(45,133),(45,147),(147,147),(147,133)],fill="white",width=12,joint="curve")
+                else:
+                    d.rounded_rectangle((4,4,188,188),radius=44,fill="#C78B36")
+                    d.rounded_rectangle((47,46,145,150),radius=12,outline="white",width=9)
+                    for y in range(55,120,15):
+                        d.rounded_rectangle((90 if (y//15)%2 else 98,y,105 if (y//15)%2 else 113,y+8),radius=2,fill="white")
+                    d.rounded_rectangle((87,125,115,138),radius=4,outline="white",width=5)
+                logo=ctk.CTkImage(light_image=image,dark_image=image,size=(76,76));self.tool_images.append(logo)
+                tile=ctk.CTkButton(grid,text=name,image=logo,compound="top",command=action,
+                    width=146,height=146,corner_radius=18,fg_color="transparent",hover_color=CARD,
+                    text_color=TEXT,font=font(15,"bold"),border_spacing=12)
+                cards.append((tile,cat))
             def render():
-                for card,_ in cards:card.grid_remove()
-                visible=[card for card,cat in cards if category.get() in ("全部",cat)]
-                for i,card in enumerate(visible):card.grid(row=3+i//2,column=i%2,sticky="nsew",padx=(26,10) if i%2==0 else (10,26),pady=6)
+                for tile,_ in cards:tile.grid_remove()
+                visible=[tile for tile,cat in cards if category.get() in ("全部",cat)]
+                columns=max(1,grid.winfo_width()//164)
+                for i,tile in enumerate(visible):tile.grid(row=i//columns,column=i%columns,padx=8,pady=8,sticky="nw")
+            grid.bind("<Configure>",lambda _:render())
             render()
         self.home_page.grid(row=0,column=0,sticky="nsew")
         self.page="home";self.refresh()
@@ -624,7 +639,8 @@ if __name__=="__main__":
             assert app.page=="home" and app.home_page.winfo_ismapped()
             app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
-            report["workspace_navigation"]=True
+            assert len(app.tool_images)==2
+            report["workspace_navigation"]=True;report["tool_icons"]=True
             app.switch("all");root.update()
             def wait_for(predicate,message):
                 deadline=time.monotonic()+5
@@ -636,6 +652,15 @@ if __name__=="__main__":
             wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Empty list still scrollable")
             report["empty_no_scrollbar"]=True
             with tempfile.TemporaryDirectory() as folder:
+                import zipfile
+                document_zip=Path(folder)/"docs.zip"
+                with zipfile.ZipFile(document_zip,"w") as z:z.writestr("example.txt","hello")
+                app.show_archive();archive=app.archive_page;archive.start(str(document_zip),False)
+                wait_for(lambda:not archive.busy and len(archive.rows)==1,"Local ZIP listing failed")
+                archive.select_all();assert archive.extract_button.cget("state")=="normal"
+                archive.local_source=None;archive.update_selection();assert archive.extract_button.cget("state")=="disabled"
+                report["local_document_selection"]=True
+                app.switch("all")
                 t=new_task("https://example.invalid/sample.iso",folder,"sample.iso",16)
                 app.tasks=[t];app.refresh()
                 wait_for(lambda:bool(app.list.grid_info()) and not app.list.scrollbar_visible and not app.list._scrollbar.grid_info(),"Scrollbar visible for one task")

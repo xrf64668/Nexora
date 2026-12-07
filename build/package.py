@@ -31,7 +31,7 @@ def main():
         verify(exe,"--self-test",report)
         verify(exe,"--ui-self-test",output/"windows-ui-selftest.json")
         verify(exe,"--update-self-test",output/"windows-update-selftest.json")
-        shutil.copy2(exe,output/"Nexora-1.0.0-Windows-x64.exe")
+        shutil.copy2(exe,output/"Nexora-1.0.1-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.nexora.app","--target-arch",platform.machine()]
         cmd(*args,"app.py")
@@ -53,7 +53,7 @@ def main():
         if staging.exists(): shutil.rmtree(staging)
         staging.mkdir(); cmd("ditto",app,staging/app.name)
         (staging/"Applications").symlink_to("/Applications")
-        dmg=output/f"Nexora-1.0.0-macOS-{platform.machine()}.dmg"
+        dmg=output/f"Nexora-1.0.1-macOS-{platform.machine()}.dmg"
         if dmg.exists(): dmg.unlink()
         cmd("hdiutil","create","-volname","Nexora","-srcfolder",staging,"-format","UDZO","-ov",dmg)
         cmd("hdiutil","verify",dmg)
