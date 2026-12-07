@@ -1,18 +1,27 @@
 """PzbFlow desktop page."""
-import queue, threading, re
+import queue, threading, re, json
 from tkinter import filedialog, ttk, messagebox
 from pathlib import Path
 import customtkinter as ctk
-from archive_reader import list_archive, filter_entries
+from archive_reader import list_archive, filter_entries, filter_directory
+from pzb_release import check_latest
 from local_documents import extract_documents, document_name
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent", corner_radius=0)
-        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue()
-        self.grid_columnconfigure(0,weight=1); self.grid_rowconfigure(4,weight=1)
+        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None
+        self.version_file=self.app.store/"pzb-upstream.json"
+        try:self.upstream_build=int(json.loads(self.version_file.read_text(encoding="utf-8"))["build"])
+        except (OSError,ValueError,KeyError,TypeError):pass
+        self.grid_columnconfigure(0,weight=1); self.grid_rowconfigure(5,weight=1)
         ctk.CTkLabel(self,text="PzbFlow",font=ctk.CTkFont(size=28,weight="bold")).grid(row=0,column=0,sticky="w",padx=26,pady=(26,4))
-        ctk.CTkLabel(self,text="远程与本地 ZIP 文件目录浏览",text_color="gray").grid(row=1,column=0,sticky="w",padx=26,pady=(0,17))
+        version_row=ctk.CTkFrame(self,fg_color="transparent")
+        version_row.grid(row=1,column=0,sticky="ew",padx=26,pady=(0,12));version_row.grid_columnconfigure(0,weight=1)
+        self.upstream_label=ctk.CTkLabel(version_row,text=self.upstream_text(),text_color="gray",anchor="w")
+        self.upstream_label.grid(row=0,column=0,sticky="ew")
+        self.upstream_button=ctk.CTkButton(version_row,text="检查 pzb 更新",width=122,command=self.check_upstream)
+        self.upstream_button.grid(row=0,column=1,sticky="e")
         source=ctk.CTkFrame(self,fg_color="transparent")
         source.grid(row=2,column=0,sticky="ew",padx=26,pady=4);source.grid_columnconfigure(0,weight=1)
         self.url=ctk.CTkEntry(source,placeholder_text="输入 HTTP(S) ZIP 地址")
@@ -27,13 +36,22 @@ class ArchivePage(ctk.CTkFrame):
         self.term.grid(row=0,column=0,sticky="ew");self.term.bind("<KeyRelease>",lambda _:self.schedule_render())
         self.regex=ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(search,text="正则",variable=self.regex,command=self.schedule_render,width=72).grid(row=0,column=1,padx=(12,0))
+        path_row=ctk.CTkFrame(self,fg_color="transparent")
+        path_row.grid(row=4,column=0,sticky="ew",padx=26,pady=(4,8));path_row.grid_columnconfigure(1,weight=1)
+        ctk.CTkButton(path_row,text="上一级",width=70,command=self.parent_directory).grid(row=0,column=0,padx=(0,8))
+        self.path_entry=ctk.CTkEntry(path_row,placeholder_text="目录路径（留空为根目录）")
+        self.path_entry.grid(row=0,column=1,sticky="ew");self.path_entry.bind("<Return>",lambda _:self.render())
+        ctk.CTkButton(path_row,text="浏览",width=68,command=self.render).grid(row=0,column=2,padx=6)
+        self.recursive=ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(path_row,text="含子目录",variable=self.recursive,command=self.render).grid(row=0,column=3,padx=(4,0))
         frame=ctk.CTkFrame(self,fg_color="transparent")
-        frame.grid(row=4,column=0,sticky="nsew",padx=26,pady=4)
+        frame.grid(row=5,column=0,sticky="nsew",padx=26,pady=4)
         frame.grid_columnconfigure(0,weight=1);frame.grid_rowconfigure(0,weight=1)
         self.tree=ttk.Treeview(frame,columns=("path","size","compressed"),show="headings",selectmode="extended")
         for k,t,w in (("path","文件路径",390),("size","原始字节",100),("compressed","压缩字节",100)):
             self.tree.heading(k,text=t);self.tree.column(k,width=w,minwidth=70,stretch=k=="path")
         self.tree.grid(row=0,column=0,sticky="nsew")
+        self.tree.bind("<Double-1>",self.enter_directory)
         self.tree.bind("<<TreeviewSelect>>",lambda _:self.update_selection())
         self.tree.bind("<Command-a>",self.select_all)
         self.tree.bind("<Control-a>",self.select_all)
@@ -42,7 +60,7 @@ class ArchivePage(ctk.CTkFrame):
         hbar=ttk.Scrollbar(frame,orient="horizontal",command=self.tree.xview)
         hbar.grid(row=1,column=0,sticky="ew");self.tree.configure(xscrollcommand=hbar.set)
         bottom=ctk.CTkFrame(self,fg_color="transparent")
-        bottom.grid(row=5,column=0,sticky="ew",padx=26,pady=(8,16));bottom.grid_columnconfigure(0,weight=1)
+        bottom.grid(row=6,column=0,sticky="ew",padx=26,pady=(8,16));bottom.grid_columnconfigure(0,weight=1)
         self.status=ctk.CTkLabel(bottom,text="等待解析",anchor="w",text_color="gray")
         self.status.grid(row=0,column=0,sticky="ew")
         ctk.CTkButton(bottom,text="全选",width=65,command=self.select_all).grid(row=0,column=1,padx=4)
@@ -50,6 +68,41 @@ class ArchivePage(ctk.CTkFrame):
         self.extract_button=ctk.CTkButton(bottom,text="解压所选",width=106,command=self.extract_selected,state="disabled")
         self.extract_button.grid(row=0,column=3,padx=(4,0))
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
+    def upstream_text(self):
+        return "内置 ZIP 浏览引擎 · pzb 上游 "+(f"Build {self.upstream_build}" if self.upstream_build is not None else "尚未检查")
+    def check_upstream(self):
+        if self.checking_upstream or self.closed:return
+        self.checking_upstream=True;self.upstream_button.configure(state="disabled",text="正在检查…")
+        def work():
+            try:self.upstream_results.put((True,check_latest()))
+            except Exception as exc:self.upstream_results.put((False,str(exc)))
+        threading.Thread(target=work,daemon=True,name="PzbReleaseCheck").start()
+        self.after(150,self.poll_upstream)
+    def poll_upstream(self):
+        if self.closed:return
+        try:ok,result=self.upstream_results.get_nowait()
+        except queue.Empty:self.after(150,self.poll_upstream);return
+        self.checking_upstream=False;self.upstream_button.configure(state="normal",text="检查 pzb 更新")
+        if not ok:
+            self.upstream_label.configure(text=self.upstream_text()+" · 检查失败")
+            return
+        previous=self.upstream_build;self.upstream_build=result
+        suffix=" · 发现上游新版本" if previous is not None and result>previous else " · 已检查"
+        self.upstream_label.configure(text=self.upstream_text()+suffix)
+        try:
+            self.version_file.parent.mkdir(parents=True,exist_ok=True)
+            self.version_file.write_text(json.dumps({"build":result}),encoding="utf-8")
+        except OSError:pass
+    def set_directory(self,path):
+        self.path_entry.delete(0,"end");self.path_entry.insert(0,path);self.render()
+    def parent_directory(self):
+        path=self.path_entry.get().strip().strip("/")
+        self.set_directory(path.rsplit("/",1)[0] if "/" in path else "")
+    def enter_directory(self,event):
+        item=self.tree.identify_row(event.y)
+        if item:
+            values=self.tree.item(item,"values")
+            if values and str(values[0]).endswith("/"):self.set_directory(str(values[0]))
     def select_all(self,event=None):
         self.tree.selection_set(*self.tree.get_children())
         self.update_selection()
@@ -74,7 +127,7 @@ class ArchivePage(ctk.CTkFrame):
         self.last_directory=directory;source=self.local_source
         self.busy=True;self.cancel.clear();self.update_selection()
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
-        self.progress.set(0);self.progress.grid(row=6,column=0,sticky="ew",padx=26,pady=(0,12))
+        self.progress.set(0);self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
         self.status.configure(text=f"正在解压 {len(names)} 个文件…")
         def work():
             try:
@@ -106,7 +159,7 @@ class ArchivePage(ctk.CTkFrame):
         if self.busy or not source:return
         self.busy=True
         self.local_source=None;self.update_selection();self.pending_local=None if remote else source
-        self.rows=[];self.render();self.status.configure(text="解析中…")
+        self.rows=[];self.path_entry.delete(0,"end");self.render();self.status.configure(text="解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
         def work():
             try:self.result.put((True,list_archive(source,remote)))
@@ -126,7 +179,7 @@ class ArchivePage(ctk.CTkFrame):
         self.job=self.after(250,self.render)
     def render(self):
         self.job=None
-        try:visible=filter_entries(self.rows,self.term.get(),self.regex.get())
+        try:visible=filter_entries(filter_directory(self.rows,self.path_entry.get(),self.recursive.get()),self.term.get(),self.regex.get())
         except re.error:self.status.configure(text="正则表达式无效");return
         self.tree.delete(*self.tree.get_children())
         for path,size,compressed,directory in visible[:10000]:

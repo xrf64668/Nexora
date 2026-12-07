@@ -86,3 +86,15 @@ def filter_entries(entries, term, regex=False):
     matcher = re.compile(term,re.I).search if regex else lambda value: term.casefold() in value.casefold()
     return [entry for entry in entries if matcher(entry[0])]
 
+
+def filter_directory(entries, path="", recursive=True):
+    """Filter the existing directory index, not archive contents."""
+    prefix=path.strip().strip("/")
+    if prefix:prefix+="/"
+    result=[]
+    for row in entries:
+        name=row[0]
+        if not name.startswith(prefix) or name==prefix:continue
+        relative=name[len(prefix):].rstrip("/")
+        if recursive or "/" not in relative:result.append(row)
+    return result

@@ -184,7 +184,7 @@ class Runtime:
             self.emit("instance_busy","另一个 FetchFlow 实例仍在运行或正在安全退出，请稍后重新打开。")
             self.closing=True;self.log.close();self.stopped.set();return
         try:
-            self.log.info("Nexora 1.0.2 · FetchFlow 后台服务启动")
+            self.log.info("Nexora 1.0.3 · FetchFlow 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0

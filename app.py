@@ -313,7 +313,7 @@ class App:
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=13,column=0,padx=14,pady=(0,9),sticky="ew")
         self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
         self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
-        label(side,"v1.0.2",11,MUTED).grid(row=15,column=0,pady=(0,18))
+        label(side,"v1.0.3",11,MUTED).grid(row=15,column=0,pady=(0,18))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -671,6 +671,10 @@ if __name__=="__main__":
                 wait_for(lambda:not archive.busy and len(archive.rows)==1,"Local ZIP listing failed")
                 archive.select_all();assert archive.extract_button.cget("state")=="normal"
                 archive.local_source=None;archive.update_selection();assert archive.extract_button.cget("state")=="disabled"
+                assert archive.upstream_button.cget("text")=="检查 pzb 更新"
+                archive.set_directory("missing");assert len(archive.tree.get_children())==0
+                archive.set_directory("");assert len(archive.tree.get_children())==1
+                report["pzb_directory_navigation"]=True
                 report["local_document_selection"]=True
                 app.switch("all")
                 t=new_task("https://example.invalid/sample.iso",folder,"sample.iso",16)
