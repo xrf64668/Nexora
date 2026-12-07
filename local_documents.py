@@ -7,7 +7,7 @@ DOCUMENT_TYPES=frozenset({".txt",".md",".csv",".tsv",".json",".pdf",".docx",".xl
 MAX_FILE=512*1024*1024
 MAX_BATCH=2*1024*1024*1024
 
-def document_parts(name):
+def safe_file_parts(name):
     if not isinstance(name,str) or not name or name.startswith("/") or name.endswith("/"):
         return None
     parts=name.split("/")
@@ -16,8 +16,11 @@ def document_parts(name):
             return None
         if part.split(".")[0].upper() in {"CON","PRN","AUX","NUL",*(f"COM{i}" for i in range(1,10)),*(f"LPT{i}" for i in range(1,10))}:
             return None
-    if Path(parts[-1]).suffix.lower() not in DOCUMENT_TYPES:return None
     return tuple(parts)
+
+def document_parts(name):
+    parts=safe_file_parts(name)
+    return parts if parts and Path(parts[-1]).suffix.lower() in DOCUMENT_TYPES else None
 
 def document_name(name):
     parts=document_parts(name)

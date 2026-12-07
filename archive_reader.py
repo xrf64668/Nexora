@@ -17,7 +17,7 @@ class RangeReader(io.RawIOBase):
     """Seekable, bounded HTTP reader. Never silently download an entire archive."""
     BLOCK = 256 * 1024
     MAX_READ = 64 * 1024 * 1024
-    def __init__(self, url, credentials=None, ca_file=None):
+    def __init__(self, url, credentials=None, ca_file=None, cancel=None):
         super().__init__()
         p = urlsplit(url)
         if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
@@ -26,6 +26,9 @@ class RangeReader(io.RawIOBase):
         self.pos = 0
         self.cache_start = -1
         self.cache = b""
+        self.cancel = cancel
+        self.block_size = self.BLOCK
+        self.read_ahead_end = None
         self.context = ssl.create_default_context(cafile=certifi.where())
         if (credentials or ca_file) and p.scheme!="https":raise ValueError("认证和自定义 CA 仅支持 HTTPS")
         if ca_file:self.context.load_verify_locations(cafile=ca_file)
@@ -36,18 +39,26 @@ class RangeReader(io.RawIOBase):
             self.authorization="Basic "+base64.b64encode((username+":"+password).encode("utf-8")).decode("ascii")
         self.opener=build_opener(HTTPSHandler(context=self.context),NoAuthRedirect()) if self.authorization or ca_file else None
         self.validator = None
-        data, total, validator = self._request(0, 0)
+        _, total, validator = self._request(0, 0)
         self.size = total
         self.validator = validator
+    @property
+    def version(self):
+        return self.size, self.validator
+
     def _request(self, start, end):
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError("已取消")
         headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity", "User-Agent": "Nexora/1.0"}
-        if self.validator:
+        if self.validator and not self.validator.startswith("W/"):
             headers["If-Range"] = self.validator
         if self.authorization:headers["Authorization"]=self.authorization
         request=Request(self.url,headers=headers)
         response=self.opener.open(request,timeout=15) if self.opener else urlopen(request,timeout=15,context=self.context)
         with response:
             if response.status != 206:
+                if "If-Range" in headers and response.status == 200:
+                    raise OSError("远程文件已变化，请重新解析。")
                 raise OSError("源站未返回 HTTP 206；不支持按需读取。")
             match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
             if not match:
@@ -63,6 +74,8 @@ class RangeReader(io.RawIOBase):
             data = response.read(end-start+2)
             if len(data) != end-start+1:
                 raise OSError("远程文件数据不完整。")
+            if self.cancel is not None and self.cancel.is_set():
+                raise InterruptedError("已取消")
             return data,total,v
     def readable(self): return True
     def seekable(self): return True
@@ -79,9 +92,12 @@ class RangeReader(io.RawIOBase):
         output=bytearray()
         while count:
             if not self.cache_start <= self.pos < self.cache_start+len(self.cache):
-                self.cache_start=self.pos
-                end=min(self.size-1,self.pos+max(self.BLOCK,min(count,self.MAX_READ))-1)
+                end=min(self.size-1,self.pos+max(self.block_size,min(count,self.MAX_READ))-1)
+                if self.read_ahead_end is not None:
+                    end=min(end,self.read_ahead_end-1)
+                    if end<self.pos:raise OSError("ZIP 成员读取范围超出预期。")
                 self.cache,_,_=self._request(self.pos,end)
+                self.cache_start=self.pos
             offset=self.pos-self.cache_start
             take=min(count,len(self.cache)-offset)
             output.extend(self.cache[offset:offset+take])
@@ -93,10 +109,16 @@ class RangeReader(io.RawIOBase):
 
 def list_archive(source, remote, credentials=None, ca_file=None):
     if remote:
-        with RangeReader(source,credentials,ca_file) as reader, zipfile.ZipFile(reader) as archive:
-            return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]
+        rows, _ = list_remote_archive(source, credentials, ca_file)
+        return rows
     with zipfile.ZipFile(source) as archive:
         return [(f.filename,f.file_size,f.compress_size,f.is_dir()) for f in archive.infolist()]
+
+
+def list_remote_archive(url, credentials=None, ca_file=None):
+    with RangeReader(url, credentials, ca_file) as reader, zipfile.ZipFile(reader) as archive:
+        rows = [(f.filename, f.file_size, f.compress_size, f.is_dir()) for f in archive.infolist()]
+        return rows, reader.version
 
 def filter_entries(entries, term, regex=False):
     if not term: return entries

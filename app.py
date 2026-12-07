@@ -679,11 +679,58 @@ if __name__=="__main__":
                     assert (target/"example.txt").read_text()=="hello"
                 finally:app.native_dialog=original_dialog
                 report["local_document_saved"]=True
-                archive.local_source=None;archive.update_selection();assert archive.extract_button.cget("state")=="disabled"
-                assert archive.extract_button.cget("text")=="远程只读"
+                from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+                import io
+                remote_data=io.BytesIO()
+                with zipfile.ZipFile(remote_data,"w") as z:
+                    z.writestr("0007",b"numeric filename")
+                    z.writestr("unselected.im4p",b"skip")
+                    z.writestr("Firmware/diags.img4",b"diagnostic")
+                payload=remote_data.getvalue()
+                class RangeHandler(BaseHTTPRequestHandler):
+                    def log_message(self,*args):pass
+                    def do_GET(self):
+                        try:
+                            start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
+                            if not 0<=start<=end<len(payload):raise ValueError()
+                        except (KeyError,ValueError):self.send_error(416);return
+                        self.send_response(206)
+                        self.send_header("Content-Range",f"bytes {start}-{end}/{len(payload)}")
+                        self.send_header("Content-Length",str(end-start+1))
+                        self.send_header("ETag",'"test"');self.end_headers()
+                        self.wfile.write(payload[start:end+1])
+                with ThreadingHTTPServer(("127.0.0.1",0),RangeHandler) as server:
+                    server_thread=threading.Thread(target=server.serve_forever,daemon=True);server_thread.start()
+                    try:
+                        url=f"http://127.0.0.1:{server.server_port}/remote.zip"
+                        archive.start(url,True)
+                        wait_for(lambda:not archive.busy and len(archive.rows)==3,"Remote ZIP listing failed")
+                        archive.set_directory("Firmware")
+                        assert len(archive.tree.get_children())==1
+                        archive.set_directory("missing")
+                        assert not archive.tree.get_children()
+                        archive.set_directory("")
+                        first, _, third=archive.tree.get_children()
+                        archive.tree.selection_set(first,third)
+                        root.update()
+                        assert archive.selected_paths()==["0007","Firmware/diags.img4"]
+                        assert archive.extract_button.cget("text")=="下载所选"
+                        assert archive.extract_button.cget("state")=="normal"
+                        assert not archive.preserve_checkbox.get()
+                        remote_target=Path(folder)/"remote-output";remote_target.mkdir()
+                        try:
+                            app.native_dialog=lambda function,*args,**kwargs: str(remote_target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
+                            archive.extract_button.invoke()
+                            wait_for(lambda:not archive.busy,"Remote ZIP download did not finish")
+                            assert {p.name:p.read_bytes() for p in remote_target.iterdir()}=={
+                                "0007":b"numeric filename", "diags.img4":b"diagnostic",
+                            }
+                        finally:app.native_dialog=original_dialog
+                    finally:server.shutdown();server_thread.join()
+                report["remote_pzb_get_saved"]=True
+                archive.tree.selection_remove(*archive.tree.selection());root.update()
+                assert archive.extract_button.cget("state")=="disabled"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
-                archive.set_directory("missing");assert len(archive.tree.get_children())==0
-                archive.set_directory("");assert len(archive.tree.get_children())==1
                 report["pzb_directory_navigation"]=True
                 report["local_document_selection"]=True
                 app.switch("all")

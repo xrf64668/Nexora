@@ -2,7 +2,7 @@ name: Build standalone DMG and EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'codex/build/**']
 permissions:
   contents: read
 jobs:
@@ -33,7 +33,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: build
-    if: ${{ needs.build.result == 'success' }}
+    if: ${{ github.ref == 'refs/heads/main' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -4,14 +4,17 @@ from tkinter import filedialog, ttk, messagebox
 from pathlib import Path
 from urllib.parse import urlsplit
 import customtkinter as ctk
-from archive_reader import list_archive, filter_entries, filter_directory
+from archive_reader import list_archive, list_remote_archive, filter_entries, filter_directory
 from pzb_release import check_latest
-from local_documents import extract_documents, document_name, selected_documents
+from local_documents import extract_documents, selected_documents
+from remote_archive import download_remote_files, selected_remote_files
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent", corner_radius=0)
-        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
+        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
+        self.remote_version = None
+        self.tree_paths = {}
         self.version_file=self.app.store/"pzb-upstream.json"
         try:self.upstream_build=int(json.loads(self.version_file.read_text(encoding="utf-8"))["build"])
         except (OSError,ValueError,KeyError,TypeError):pass
@@ -25,7 +28,7 @@ class ArchivePage(ctk.CTkFrame):
         self.upstream_button.grid(row=0,column=1,sticky="e")
         source=ctk.CTkFrame(self,fg_color="transparent")
         source.grid(row=2,column=0,sticky="ew",padx=26,pady=4);source.grid_columnconfigure(0,weight=1)
-        self.url=ctk.CTkEntry(source,placeholder_text="输入 HTTP(S) ZIP 地址")
+        self.url=ctk.CTkEntry(source,placeholder_text="输入在线 ZIP / IPSW 地址")
         self.url.grid(row=0,column=0,sticky="ew",padx=(0,8))
         self.remote_button=ctk.CTkButton(source,text="解析",width=74,command=lambda:self.start(self.url.get().strip(),True))
         self.remote_button.grid(row=0,column=1,padx=4)
@@ -69,10 +72,13 @@ class ArchivePage(ctk.CTkFrame):
         ctk.CTkButton(bottom,text="复制路径",width=90,command=self.copy_path).grid(row=0,column=2,padx=4)
         self.extract_button=ctk.CTkButton(bottom,text="本地解压",width=106,command=self.extract_selected,state="disabled")
         self.extract_button.grid(row=0,column=3,padx=(4,0))
+        self.cancel_button=ctk.CTkButton(bottom,text="取消",width=66,command=self.cancel_extraction)
+        self.cancel_button.grid(row=0,column=4,padx=(8,0));self.cancel_button.grid_remove()
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
         self.preserve_structure=ctk.BooleanVar(value=True)
+        self.remote_preserve_structure=ctk.BooleanVar(value=False)
         self.preserve_checkbox=ctk.CTkCheckBox(bottom,text="保留目录结构",variable=self.preserve_structure)
-        self.preserve_checkbox.grid(row=1,column=0,columnspan=4,sticky="w",pady=(9,0));self.preserve_checkbox.grid_remove()
+        self.preserve_checkbox.grid(row=1,column=0,columnspan=5,sticky="w",pady=(9,0));self.preserve_checkbox.grid_remove()
     def connection_settings(self):
         if self.connection_dialog and self.connection_dialog.winfo_exists():
             self.connection_dialog.lift();return
@@ -140,44 +146,68 @@ class ArchivePage(ctk.CTkFrame):
         self.set_directory(path.rsplit("/",1)[0] if "/" in path else "")
     def enter_directory(self,event):
         item=self.tree.identify_row(event.y)
-        if item:
-            values=self.tree.item(item,"values")
-            if values and str(values[0]).endswith("/"):self.set_directory(str(values[0]))
+        path=self.tree_paths.get(item, "")
+        if path.endswith("/"):self.set_directory(path)
     def select_all(self,event=None):
         self.tree.selection_set(*self.tree.get_children())
         self.update_selection()
         return "break"
     def selected_paths(self):
-        return [self.tree.item(x,"values")[0] for x in self.tree.selection()]
+        return [self.tree_paths[item] for item in self.tree.selection()]
     def update_selection(self):
-        eligible=self.local_source and not self.busy and bool(selected_documents(self.rows,self.selected_paths()))
-        if self.local_source:self.preserve_checkbox.grid()
+        selected=self.selected_paths()
+        names=selected_documents(self.rows,selected) if self.local_source else selected_remote_files(self.rows,selected) if self.remote_source else []
+        if self.local_source or self.remote_source:self.preserve_checkbox.grid()
         else:self.preserve_checkbox.grid_remove()
-        self.extract_button.configure(state="normal" if eligible else "disabled",text="本地解压" if self.local_source else "远程只读" if self.rows else "本地解压")
+        self.extract_button.configure(state="normal" if names and not self.busy else "disabled",text="本地解压" if self.local_source else "下载所选" if self.remote_source else "本地解压")
+        if selected and not self.busy and (self.local_source or self.remote_source):
+            action="下载" if self.remote_source else "解压"
+            self.status.configure(text=f"已选 {len(selected)} 项 · 可{action} {len(names)} 个文件" if names else f"已选 {len(selected)} 项 · 没有可{action}的文件")
     def copy_path(self):
         selected=self.selected_paths()
         if selected:
             self.clipboard_clear();self.clipboard_append("\n".join(selected))
             self.status.configure(text=f"已复制 {len(selected)} 条路径")
     def extract_selected(self):
-        if not self.local_source or self.busy:return
-        selected=self.selected_paths();names=selected_documents(self.rows,selected)
-        self.skipped=sum(1 for name in selected if not name.endswith("/") and not document_name(name))
+        if self.busy or not (self.local_source or self.remote_source):return
+        selected=self.selected_paths();remote=bool(self.remote_source)
+        names=selected_remote_files(self.rows,selected) if remote else selected_documents(self.rows,selected)
         if not names:return
-        directory=self.app.native_dialog(filedialog.askdirectory,parent=self.app.root,title="选择保存目录",initialdir=self.last_directory,mustexist=True)
+        source = self.remote_source if remote else self.local_source
+        try:
+            credentials, ca_file = self.connection_for(source) if remote else (None, None)
+        except ValueError as exc:
+            self.status.configure(text=str(exc));return
+        directory=self.app.native_dialog(filedialog.askdirectory,parent=self.app.root,title="选择下载目录" if remote else "选择保存目录",initialdir=self.last_directory,mustexist=True)
         if not directory:return
-        self.last_directory=directory;source=self.local_source;preserve=self.preserve_structure.get()
+        eligible=set(names)
+        self.skipped=sum(1 for name in selected if not name.endswith("/") and name not in eligible)
+        self.last_directory=directory
+        preserve=(self.remote_preserve_structure if remote else self.preserve_structure).get()
+        remote_version = self.remote_version
         self.busy=True;self.cancel.clear();self.update_selection()
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
+        self.cancel_button.configure(state="normal",text="取消");self.cancel_button.grid()
         self.progress.set(0);self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
-        self.status.configure(text=f"正在解压 {len(names)} 个文件…")
+        self.status.configure(text=f"正在{'下载' if remote else '解压'} {len(names)} 个文件…")
+        def progress(*value):
+            self.extraction.put(("progress",value))
         def work():
             try:
-                result=extract_documents(source,names,directory,lambda n,t:self.extraction.put(("progress",(n,t))),self.cancel,preserve=preserve)
+                if remote:
+                    result=download_remote_files(source,names,directory,progress,self.cancel,
+                                                 preserve=preserve,credentials=credentials,ca_file=ca_file,
+                                                 expected_version=remote_version)
+                else:
+                    result=extract_documents(source,names,directory,progress,self.cancel,preserve=preserve)
                 self.extraction.put(("done",result))
-            except Exception as exc:self.extraction.put(("error",str(exc)))
-        threading.Thread(target=work,name="LocalDocuments").start()
+            except Exception as exc:
+                if self.cancel.is_set():self.extraction.put(("done",([],[])))
+                else:self.extraction.put(("error",str(exc)))
+        threading.Thread(target=work,name="RemoteZipDownload" if remote else "LocalDocuments").start()
         self.after(100,self.poll_extraction)
+    def cancel_extraction(self):
+        self.cancel.set();self.cancel_button.configure(state="disabled",text="取消中…")
     def poll_extraction(self):
         if self.closed:return
         while True:
@@ -185,33 +215,47 @@ class ArchivePage(ctk.CTkFrame):
             except queue.Empty:
                 self.after(100,self.poll_extraction);return
             if kind=="progress":
-                n,total=result;self.progress.set(n/max(1,total));self.status.configure(text=f"解压中 {n}/{total}")
+                if len(result)==4:
+                    n,total,done,size=result
+                    self.progress.set(done/size if size else n/max(1,total))
+                    self.status.configure(text=f"下载中 {n}/{total} · {done/1048576:.1f}/{size/1048576:.1f} MB")
+                else:
+                    n,total=result;self.progress.set(n/max(1,total));self.status.configure(text=f"解压中 {n}/{total}")
                 continue
-            self.busy=False;self.progress.grid_remove()
+            self.busy=False;self.progress.grid_remove();self.cancel_button.grid_remove()
             self.remote_button.configure(state="normal");self.local_button.configure(state="normal");self.update_selection()
             if kind=="done":
-                successful,failed=result;self.status.configure(text=f"已保存 {len(successful)} 项 · 失败 {len(failed)} 项 · 跳过 {self.skipped} 项")
-                if failed:self.app.native_dialog(messagebox.showwarning,"解压结果","\n".join(f"{name}: {reason}" for name,reason in failed[:10]),parent=self.app.root)
-            else:self.status.configure(text="解压失败："+result[:120])
+                successful,failed=result;prefix="已取消 · " if self.cancel.is_set() else ""
+                self.status.configure(text=f"{prefix}已保存 {len(successful)} 项 · 失败 {len(failed)} 项 · 跳过 {self.skipped} 项")
+                if failed:self.app.native_dialog(messagebox.showwarning,"下载结果" if self.remote_source else "解压结果","\n".join(f"{name}: {reason}" for name,reason in failed[:10]),parent=self.app.root)
+            else:self.status.configure(text=("下载失败：" if self.remote_source else "解压失败：")+result[:120])
             return
     def open_local(self):
         path=self.app.native_dialog(filedialog.askopenfilename,parent=self.app.root,filetypes=[("ZIP 压缩包","*.zip"),("所有文件","*")])
         if path:self.start(path,False)
-    def start(self, source, remote):
-        if self.busy or not source:return
-        if remote and self.connection_origin:
+    def connection_for(self, source):
+        if self.connection_origin:
             try:
                 parsed=urlsplit(source);origin=(parsed.hostname.lower(),parsed.port or 443) if parsed.scheme=="https" and parsed.hostname else None
             except ValueError:origin=None
             if origin!=self.connection_origin:
-                self.status.configure(text="连接设置仅适用于原 HTTPS 主机，请重新设置或清除。");return
+                raise ValueError("连接设置仅适用于原 HTTPS 主机，请重新设置或清除。")
+        return self.credentials, self.ca_file
+    def start(self, source, remote):
+        if self.busy or not source:return
+        try:
+            credentials, ca_file = self.connection_for(source) if remote else (None, None)
+        except ValueError as exc:
+            self.status.configure(text=str(exc));return
         self.busy=True
-        self.local_source=None;self.update_selection();self.pending_local=None if remote else source
+        self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
+        self.pending_local=None if remote else source;self.pending_remote=source if remote else None
         self.rows=[];self.path_entry.delete(0,"end");self.render();self.status.configure(text="解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
-        credentials=self.credentials if remote else None;ca_file=self.ca_file if remote else None
         def work():
-            try:self.result.put((True,list_archive(source,remote,credentials,ca_file)))
+            try:
+                result=list_remote_archive(source,credentials,ca_file) if remote else (list_archive(source,False),None)
+                self.result.put((True,result))
             except Exception as exc:self.result.put((False,str(exc)))
         threading.Thread(target=work,daemon=True,name="ArchiveReader").start()
         self.after(100,self.poll_result)
@@ -221,7 +265,11 @@ class ArchivePage(ctk.CTkFrame):
         except queue.Empty:self.after(100,self.poll_result);return
         self.busy=False
         self.remote_button.configure(state="normal");self.local_button.configure(state="normal")
-        if ok:self.rows=result;self.local_source=self.pending_local;self.render()
+        if ok:
+            self.rows,self.remote_version=result
+            self.local_source=self.pending_local;self.remote_source=self.pending_remote
+            self.preserve_checkbox.configure(variable=self.remote_preserve_structure if self.remote_source else self.preserve_structure)
+            self.render()
         else:self.status.configure(text="解析失败："+result[:160])
     def schedule_render(self):
         if self.job:self.after_cancel(self.job)
@@ -231,9 +279,11 @@ class ArchivePage(ctk.CTkFrame):
         try:visible=filter_entries(filter_directory(self.rows,self.path_entry.get(),self.recursive.get()),self.term.get(),self.regex.get())
         except re.error:self.status.configure(text="正则表达式无效");return
         self.tree.delete(*self.tree.get_children())
+        self.tree_paths.clear()
         for path,size,compressed,directory in visible[:10000]:
-            self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed))
-        self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP · 可解压普通文档" if self.local_source else " · 远程仅浏览目录" if self.rows else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
+            item=self.tree.insert("","end",values=(path,"—" if directory else size,"—" if directory else compressed))
+            self.tree_paths[item]=path
+        self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(" · 本地 ZIP · 可解压普通文档" if self.local_source else " · 远程 ZIP · 可下载所选文件" if self.remote_source else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
         self.update_selection()
     def shutdown(self):
         self.closed=True;self.cancel.set();self.credentials=None
