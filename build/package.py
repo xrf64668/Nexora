@@ -32,6 +32,7 @@ def main():
         verify(exe,"--self-test",report)
         verify(exe,"--ui-self-test",output/"windows-ui-selftest.json")
         verify(exe,"--update-self-test",output/"windows-update-selftest.json")
+        cmd(sys.executable,"test_app_install.py",exe)
         shutil.copy2(exe,output/f"Nexora-{version}-Windows-x64.exe")
     elif sys.platform=="darwin":
         args+=["--onedir","--icon",str(ROOT/"assets/icon.icns"),"--osx-bundle-identifier","com.nexora.app","--target-arch",platform.machine()]

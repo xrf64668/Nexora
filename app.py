@@ -1,5 +1,6 @@
 """Nexora desktop workspace with integrated tools."""
 import os, sys, time, threading, queue, webbrowser, subprocess, traceback, uuid, faulthandler, tkinter as tk
+import app_install
 import app_update
 from tkinter import filedialog, messagebox
 from pathlib import Path
@@ -265,6 +266,7 @@ class AppUpdatePanel(ctk.CTkFrame):
         self.startup_id = self.poll_id = None
         self.busy = False
         self.downloaded = None
+        self.release = None
         self.grid_columnconfigure(0, weight=1)
         self.button = btn(self, self.CHECK_LABEL, self.activate, width=160)
         self.button.grid(row=0, column=0, sticky="ew")
@@ -278,16 +280,29 @@ class AppUpdatePanel(ctk.CTkFrame):
 
     def activate(self):
         if self.downloaded is not None and self.downloaded.is_file():
-            if sys.platform == "darwin":
-                try:
-                    subprocess.Popen(["open", str(self.downloaded)])
-                except OSError:
-                    self.app.open_folder({"directory": str(self.downloaded.parent)})
-            else:
-                self.app.open_folder({"directory": str(self.downloaded.parent)})
+            self.install()
         else:
             self.downloaded = None
             self.start()
+
+    def install(self):
+        if self.busy or self.cancel.is_set():
+            return
+        self.busy = True
+        self.button.configure(text="正在准备安装…", state="disabled")
+        download, release = self.downloaded, self.release
+        directory = self.app.store / "updates"
+
+        def work():
+            try:
+                plan = app_install.prepare_install(release, download, directory, self.cancel)
+                app_install.start_installer(plan, self.cancel)
+                self.events.put(("restart", None))
+            except Exception as exc:
+                self.events.put(("install_error", str(exc)))
+
+        threading.Thread(target=work, name="NexoraPrepareInstall", daemon=True).start()
+        self.poll_id = self.after(100, self.poll)
 
     def start(self, automatic=False):
         if self.busy or self.downloaded is not None or self.cancel.is_set():
@@ -317,7 +332,7 @@ class AppUpdatePanel(ctk.CTkFrame):
                         last_percent = percent
 
                 path = app_update.download_update(release, directory, progress, self.cancel)
-                self.events.put(("ready", (release.version, path)))
+                self.events.put(("ready", (release, path)))
             except Exception as exc:
                 self.events.put(("error", (not automatic or release is not None, str(exc))))
 
@@ -337,12 +352,18 @@ class AppUpdatePanel(ctk.CTkFrame):
                 version, percent = value
                 self.button.configure(text=f"下载 v{version} · {percent}%")
                 continue
+            if kind == "restart":
+                self.app.close()
+                return
             self.busy = False
             button_text = self.CHECK_LABEL
             if kind == "ready":
-                version, self.downloaded = value
-                action = "打开更新包" if sys.platform == "darwin" else "查看更新包"
-                button_text = f"{action} · v{version}"
+                self.release, self.downloaded = value
+                button_text = "安装并重启"
+            elif kind == "install_error":
+                self.downloaded = None
+                self.release = None
+                self.app.native_dialog(messagebox.showerror,"安装更新失败",value,parent=self.app.root)
             elif kind == "current" and not value:
                 button_text = f"已是最新 · v{VERSION}"
             elif kind == "error":
@@ -362,15 +383,18 @@ class AppUpdatePanel(ctk.CTkFrame):
 
 
 class App:
-    def __init__(self,root,start_worker=True):
+    def __init__(self,root,start_worker=True,store=None):
         self.root=root;root.title("Nexora");root.geometry("1120x720");root.minsize(880,640);root.configure(fg_color=BG)
-        self.store=data_dir();self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
+        self.store=Path(store) if store is not None else data_dir()
+        self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
         self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
             self.app_updates.schedule_startup()
+            root.after(2500, lambda: threading.Thread(target=app_install.cleanup_installers,
+                                                       args=(self.store/"updates",),daemon=True).start())
             try:
                 self.worker=Runtime(self.store);self.worker.start()
                 root.report_callback_exception=self.callback_error
@@ -766,6 +790,8 @@ class App:
             else:self.heartbeat=time.monotonic();self.root.after(75,check)
         self.root.after(75,check)
 if __name__=="__main__":
+    if len(sys.argv)==3 and sys.argv[1]==app_install.APPLY_FLAG:
+        sys.exit(app_install.run_installer(sys.argv[2]))
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
         report={};root=ctk.CTk();root.withdraw()
@@ -813,9 +839,19 @@ if __name__=="__main__":
                         test_download_ready.set()
                     wait_for(lambda:app.app_updates.downloaded==staged_update,"Did not show downloaded update")
                     assert app.app_updates.button.cget("state")=="normal"
+                    assert app.app_updates.button.cget("text")=="安装并重启"
                     check.assert_called_once()
                     download.assert_called_once()
                 report["automatic_app_update_download"]=True
+                test_plan=SimpleNamespace()
+                with patch("app_install.prepare_install",return_value=test_plan) as prepare, \
+                        patch("app_install.start_installer") as start_installer, patch.object(app,"close") as close:
+                    app.app_updates.button.invoke()
+                    wait_for(lambda:close.called,"Install button did not hand off to the update helper")
+                    prepare.assert_called_once_with(test_update,staged_update,app.store/"updates",app.app_updates.cancel)
+                    start_installer.assert_called_once_with(test_plan,app.app_updates.cancel)
+                    close.assert_called_once()
+                report["install_and_restart_button"]=True
                 first_bin=Path(folder)/"A 文件.bin";second_bin=Path(folder)/"B 文件.bin"
                 shared=b"\x00"+bytes(range(27))+"文本".encode()+bytes(range(6))
                 first_bin.write_bytes(b"ABC"+shared)
@@ -1054,4 +1090,23 @@ if __name__=="__main__":
             Path(sys.argv[2]).write_text(json.dumps(report,indent=2),encoding="utf-8")
             root.destroy()
         sys.exit(0 if report.get("ok") else 1)
-    root=ctk.CTk();App(root);root.mainloop()
+    startup = None
+    if len(sys.argv)==3 and sys.argv[1] in (app_install.READY_FLAG,app_install.RESULT_FLAG):
+        try:
+            startup=app_install.startup_plan(sys.argv[1],sys.argv[2])
+        except (OSError,ValueError):
+            pass
+    root=ctk.CTk();app=App(root,store=startup.state.parent.parent if startup else None)
+    if startup and sys.argv[1]==app_install.READY_FLAG:
+        def notify_installer():
+            if app.worker and not app.worker.stopped.is_set():
+                if app.worker.lock.file is None:
+                    root.after(100,notify_installer)
+                else:
+                    app_install.acknowledge_startup(startup.state)
+        root.after(250,notify_installer)
+    elif startup and sys.argv[1]==app_install.RESULT_FLAG:
+        result=app_install.result_message(startup.state)
+        if result:
+            root.after(100,lambda:app.native_dialog(messagebox.showwarning,"更新未完成",result,parent=root))
+    root.mainloop()
