@@ -9,7 +9,7 @@ from engine import data_dir, human, eta
 from hexflow import HexPage
 from nexora_version import VERSION
 from tasks import new_task, parse_links
-from runtime import Runtime, tail, redact
+from runtime import LogService, Runtime, tail, redact
 from updater import check_release, needs_update, RELEASES
 from pzbflow import ArchivePage
 
@@ -162,7 +162,7 @@ class TaskCard(ctk.CTkFrame):
 
 class LogPage(ctk.CTkFrame):
     """Persistent in-window log view. No refresh work while hidden."""
-    CHOICES={"应用日志":"app.log","aria2 内核":"aria2.log","上次内核日志":"aria2.previous.log","内核启动输出":"aria2-console.log","卡顿诊断":"hang.log"}
+    CHOICES={"应用日志":"app.log","更新安装":"update-install.log","Aria2 内核":"aria2.log","上次内核日志":"aria2.previous.log","内核启动输出":"aria2-console.log","卡顿诊断":"hang.log"}
     def __init__(self,parent,app):
         super().__init__(parent,fg_color=BG,corner_radius=0)
         self.app=app;self.directory=app.store/"logs";self.active=False;self._job=None
@@ -209,7 +209,7 @@ class LogPage(ctk.CTkFrame):
         def read():
             try:
                 p=self.directory/self.CHOICES[name]
-                if name=="aria2 内核" and not p.exists():p=self.app.store/"aria2.log"
+                if name=="Aria2 内核" and not p.exists():p=self.app.store/"aria2.log"
                 value=redact(tail(p))
             except Exception as e:value=f"读取日志失败：{e}"
             self._out.put((name,value))
@@ -235,7 +235,7 @@ class LogPage(ctk.CTkFrame):
             else:self.request()
         except queue.Empty:pass
         except Exception as e:
-            if self.app.worker:self.app.worker.log.error("日志页面刷新失败：%s",e)
+            self.app.log.error("日志页面刷新失败：%s",e)
         finally:
             if self.auto.get() and not self._reading and time.monotonic()-self._last_request>=1.5:self.request()
             self._schedule()
@@ -244,13 +244,13 @@ class LogPage(ctk.CTkFrame):
         self.clipboard_clear();self.clipboard_append(self.current);self.note.configure(text="日志已复制")
     def export(self):
         if self.displayed_source!=self.selected.get():return
-        p=self.app.native_dialog(filedialog.asksaveasfilename,parent=self.app.root,defaultextension=".txt",initialfile="FetchFlow-"+self.CHOICES[self.selected.get()]+".txt",filetypes=[("日志文本","*.txt")])
+        p=self.app.native_dialog(filedialog.asksaveasfilename,parent=self.app.root,defaultextension=".log",initialfile="Nexora-"+self.CHOICES[self.selected.get()],filetypes=[("日志文本",("*.txt","*.log"))])
         if p:
             content=self.current
             def write():
                 try:Path(p).write_text(content,encoding="utf-8")
                 except Exception as e:
-                    if self.app.worker:self.app.worker.log.error("导出日志失败: %s",e)
+                    self.app.log.error("导出日志失败: %s",e)
             threading.Thread(target=write,daemon=True).start()
     def destroy(self):
         self.deactivate();super().destroy()
@@ -292,13 +292,17 @@ class AppUpdatePanel(ctk.CTkFrame):
         self.button.configure(text="正在准备安装…", state="disabled")
         download, release = self.downloaded, self.release
         directory = self.app.store / "updates"
+        self.app.log.info("应用更新：准备安装 v%s", release.version)
 
         def work():
             try:
                 plan = app_install.prepare_install(release, download, directory, self.cancel)
                 app_install.start_installer(plan, self.cancel)
+                self.app.log.info("应用更新：v%s 安装助手已启动，正在退出应用", release.version)
                 self.events.put(("restart", None))
             except Exception as exc:
+                if not self.cancel.is_set():
+                    self.app.log.error("应用更新：准备安装 v%s 失败（%s）：%s", release.version, type(exc).__name__, exc)
                 self.events.put(("install_error", str(exc)))
 
         threading.Thread(target=work, name="NexoraPrepareInstall", daemon=True).start()
@@ -313,14 +317,17 @@ class AppUpdatePanel(ctk.CTkFrame):
         self.busy = True
         self.button.configure(text="正在检查更新…", state="disabled")
         directory = self.app.store / "updates"
+        self.app.log.info("应用更新：%s检查，当前 v%s", "自动" if automatic else "手动", VERSION)
 
         def work():
             release = None
             try:
                 release = app_update.check_for_update(cancel=self.cancel)
                 if release is None:
+                    self.app.log.info("应用更新：当前已是最新稳定版")
                     self.events.put(("current", automatic))
                     return
+                self.app.log.info("应用更新：发现 v%s，开始下载 %s（%s）", release.version, release.filename, human(release.size))
                 self.events.put(("progress", (release.version, 0)))
                 last_percent = 0
 
@@ -332,9 +339,13 @@ class AppUpdatePanel(ctk.CTkFrame):
                         last_percent = percent
 
                 path = app_update.download_update(release, directory, progress, self.cancel)
+                self.app.log.info("应用更新：v%s 下载完成，安装包校验通过", release.version)
                 self.events.put(("ready", (release, path)))
             except Exception as exc:
-                self.events.put(("error", (not automatic or release is not None, str(exc))))
+                if not self.cancel.is_set():
+                    stage = f"下载 v{release.version}" if release else "检查版本"
+                    self.app.log.warning("应用更新：%s失败（%s）：%s", stage, type(exc).__name__, exc)
+                self.events.put(("error", not automatic or release is not None))
 
         threading.Thread(target=work, name="NexoraAppUpdate", daemon=True).start()
         self.poll_id = self.after(100, self.poll)
@@ -352,10 +363,10 @@ class AppUpdatePanel(ctk.CTkFrame):
                 version, percent = value
                 self.button.configure(text=f"下载 v{version} · {percent}%")
                 continue
+            self.busy = False
             if kind == "restart":
                 self.app.close()
                 return
-            self.busy = False
             button_text = self.CHECK_LABEL
             if kind == "ready":
                 self.release, self.downloaded = value
@@ -366,12 +377,8 @@ class AppUpdatePanel(ctk.CTkFrame):
                 self.app.native_dialog(messagebox.showerror,"安装更新失败",value,parent=self.app.root)
             elif kind == "current" and not value:
                 button_text = f"已是最新 · v{VERSION}"
-            elif kind == "error":
-                show_error, reason = value
-                if self.app.worker:
-                    self.app.worker.log.warning("Nexora 应用更新失败：%s", reason)
-                if show_error:
-                    button_text = "更新失败 · 重试"
+            elif kind == "error" and value:
+                button_text = "更新失败 · 重试"
             self.button.configure(text=button_text, state="normal")
 
     def shutdown(self):
@@ -386,23 +393,34 @@ class App:
     def __init__(self,root,start_worker=True,store=None):
         self.root=root;root.title("Nexora");root.geometry("1120x720");root.minsize(880,640);root.configure(fg_color=BG)
         self.store=Path(store) if store is not None else data_dir()
+        self.log=LogService(self.store)
+        self.log.info("Nexora v%s 启动（%s）", VERSION, sys.platform)
         self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
         self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
-        self.build();root.protocol("WM_DELETE_WINDOW",self.close)
+        try:self.build()
+        except Exception:
+            self.log.error("初始化界面失败：%s",traceback.format_exc())
+            self.log.close()
+            raise
+        root.protocol("WM_DELETE_WINDOW",self.close)
+        root.report_callback_exception=self.callback_error
+        if self.log.startup_error:
+            self.footer.configure(text="无法写入应用日志："+str(self.log.startup_error))
         if start_worker:
             self.app_updates.schedule_startup()
             root.after(2500, lambda: threading.Thread(target=app_install.cleanup_installers,
                                                        args=(self.store/"updates",),daemon=True).start())
             try:
-                self.worker=Runtime(self.store);self.worker.start()
-                root.report_callback_exception=self.callback_error
+                self.worker=Runtime(self.store,log=self.log);self.worker.start()
                 root.after(100,self.poll);root.after(250,self.heartbeat_tick)
                 threading.Thread(target=self.watchdog,name="UIWatchdog",daemon=True).start()
-            except Exception as e:self.footer.configure(text="后台启动失败："+str(e))
+            except Exception as e:
+                self.log.error("Aria2 后台启动失败：%s",e)
+                self.footer.configure(text="后台启动失败："+str(e))
     def callback_error(self,exc,value,tb):
-        if self.worker:self.worker.log.error("UI 回调异常: %s","".join(traceback.format_exception(exc,value,tb)))
+        self.log.error("界面回调异常：%s","".join(traceback.format_exception(exc,value,tb)))
         self.footer.configure(text="界面操作异常，请查看运行日志")
     def heartbeat_tick(self):
         self.heartbeat=time.monotonic()
@@ -413,7 +431,7 @@ class App:
         try:return fn(*args,**kwargs)
         finally:
             elapsed=time.monotonic()-started;self.modal_depth=max(0,self.modal_depth-1);self.heartbeat=time.monotonic()
-            if self.worker and elapsed>8:self.worker.log.info("原生对话框等待用户 %.1f 秒，已返回",elapsed)
+            if elapsed>8:self.log.info("原生对话框等待用户 %.1f 秒，已返回",elapsed)
     def watchdog(self):
         last=0
         while not self.watch_stop.wait(2):
@@ -421,10 +439,10 @@ class App:
             delay=time.monotonic()-self.heartbeat
             if delay>8 and time.monotonic()-last>30:
                 last=time.monotonic()
-                if self.worker and not self.closing:
-                    self.worker.log.warning("UI 心跳延迟 %.1f 秒，记录线程调用栈",delay)
+                if not self.closing:
+                    self.log.warning("界面心跳延迟 %.1f 秒，记录线程调用栈",delay)
                     try:
-                        p=self.worker.log.directory/"hang.log"
+                        p=self.log.directory/"hang.log"
                         if p.exists() and p.stat().st_size>1024*1024:p.unlink()
                         with p.open("a",encoding="utf-8") as f:
                             f.write("\n"+time.strftime("%Y-%m-%d %H:%M:%S")+" UI latency "+str(round(delay,1))+"s\n");f.flush();faulthandler.dump_traceback(file=f,all_threads=True)
@@ -437,8 +455,8 @@ class App:
         label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
-        self.fetch_nav=btn(side,"FetchFlow",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
-        self.archive_nav=btn(side,"PzbFlow",self.show_archive,width=160);self.archive_nav.grid(row=3,column=0,padx=14,pady=3,sticky="ew")
+        self.fetch_nav=btn(side,"Aria2",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
+        self.archive_nav=btn(side,"Pzb",self.show_archive,width=160);self.archive_nav.grid(row=3,column=0,padx=14,pady=3,sticky="ew")
         self.hex_nav=btn(side,"Hex",self.show_hex,width=160);self.hex_nav.grid(row=4,column=0,padx=14,pady=3,sticky="ew")
         self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=5,column=0,sticky="w",padx=20,pady=(12,5))
         self.nav={}
@@ -447,8 +465,8 @@ class App:
             b.grid(row=i+6,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=13,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,5),sticky="ew")
-        self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
+        self.log_nav=btn(side,"日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,5),sticky="ew")
+        self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button)
         self.app_updates=AppUpdatePanel(side,self);self.app_updates.grid(row=16,column=0,sticky="ew",padx=14,pady=(0,10))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
@@ -544,7 +562,7 @@ class App:
             controls.grid(row=1,column=0,sticky="w",padx=26,pady=(0,22))
             grid=ctk.CTkFrame(p,fg_color="transparent");grid.grid(row=2,column=0,sticky="nsew",padx=20)
             cards=[]
-            tools=[("FetchFlow","下载工具","fetch",lambda:self.switch("all")),("PzbFlow","文件工具","archive",self.show_archive),
+            tools=[("Aria2","下载工具","fetch",lambda:self.switch("all")),("Pzb","文件工具","archive",self.show_archive),
                    ("Hex","文件工具","hex",self.show_hex)]
             self.tool_images=[]
             for name,cat,kind,action in tools:
@@ -604,7 +622,7 @@ class App:
         nav_signature=(self.page,self.filter,tuple(counts.items()))
         if nav_signature!=self.nav_signature:
             self.nav_signature=nav_signature
-            fetch_active=self.page in ("tasks","logs")
+            fetch_active=self.page=="tasks"
             for widget in self.fetch_context:
                 if fetch_active:
                     if not widget.grid_info():widget.grid()
@@ -703,7 +721,9 @@ class App:
         try:
             if sys.platform=="win32":os.startfile(p)
             else:subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",p])
-        except Exception as e:self.native_dialog(messagebox.showerror,"打开失败",str(e))
+        except Exception as e:
+            self.log.warning("打开目录失败：%s",e)
+            self.native_dialog(messagebox.showerror,"打开失败",str(e))
     def remove(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         def submit(delete):
@@ -732,13 +752,14 @@ class App:
         if not self.version:self.native_dialog(messagebox.showinfo,"内核","请等待内核启动。",parent=self.root);return
         self.checking=True;self.update_button.configure(state="disabled",text="正在检查…")
         self.footer.configure(text="检查官方 aria2 版本中…")
-        if self.worker:self.worker.log.info("检查 aria2 最新稳定版，当前 %s",self.version)
+        self.log.info("Aria2：检查最新稳定版，当前 %s",self.version)
         def work():
             try:
-                diagnostic=(lambda msg:self.worker.log.info("内核更新检查：%s",msg)) if self.worker else None
-                self.update_queue.put((True,check_release(diagnostic)))
+                result=check_release(lambda msg:self.log.info("Aria2：内核更新检查：%s",msg))
+                self.log.info("Aria2：检测到公布版本 %s（%s）",result["version"],result["source"])
+                self.update_queue.put((True,result))
             except Exception as e:
-                if self.worker:self.worker.log.warning("内核更新检查失败：%s",e)
+                self.log.warning("Aria2：内核更新检查失败：%s",e)
                 self.update_queue.put((False,"暂时无法获取官方版本，请检查网络或代理后重试。详细原因见运行日志。"))
         threading.Thread(target=work,daemon=True).start();self.root.after(200,self.update_result)
     def update_result(self):
@@ -777,16 +798,16 @@ class App:
         if self.hex_page:self.hex_page.shutdown()
         # Hide the desktop immediately; keep the event loop alive until aria2 and
         # state persistence finish. Never detach into an uncontrolled orphan.
-        if self.worker:self.worker.log.info("用户关闭窗口，后台安全退出")
+        self.log.info("关闭 Nexora，等待后台安全退出")
         try:
             for w in self.root.winfo_children():
                 if isinstance(w,ctk.CTkToplevel) and w.winfo_exists():w.withdraw()
             self.root.withdraw()
         except tk.TclError:pass
-        if not self.worker:self.root.destroy();return
+        if not self.worker:self.log.close();self.root.destroy();return
         self.worker.stop()
         def check():
-            if self.worker.stopped.is_set():self.root.destroy()
+            if self.worker.stopped.is_set():self.log.close();self.root.destroy()
             else:self.heartbeat=time.monotonic();self.root.after(75,check)
         self.root.after(75,check)
 if __name__=="__main__":
@@ -795,12 +816,16 @@ if __name__=="__main__":
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
         report={};root=ctk.CTk();root.withdraw()
+        store=tempfile.TemporaryDirectory();app=None
         try:
-            app=App(root,start_worker=False);root.deiconify();root.update()
+            app=App(root,start_worker=False,store=store.name);root.deiconify();root.update()
             assert app.page=="home" and app.home_page.winfo_ismapped()
             assert all(not w.winfo_ismapped() for w in app.fetch_context)
+            assert app.log_nav.winfo_ismapped() and app.log_nav.cget("text")=="日志"
+            assert (app.fetch_nav.cget("text"),app.archive_nav.cget("text"))==("Aria2","Pzb")
             app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
             assert all(not w.winfo_ismapped() for w in app.fetch_context)
+            assert app.log_nav.winfo_ismapped() and app.archive_page.url.cget("placeholder_text")=="输入地址"
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
             assert len(app.tool_images)==3
             report["workspace_navigation"]=True;report["tool_icons"]=True
@@ -1048,14 +1073,20 @@ if __name__=="__main__":
                 assert app.add_button.cget("text")=="开始下载"
                 assert app._filename_input.cget("state")=="normal"
                 app.dialog.destroy();report["batch_dialog"]=True
-                app.store=Path(folder);(app.store/"logs").mkdir(exist_ok=True)
-                (app.store/"logs/app.log").write_text("test runtime https://example.org/a?secret=abc",encoding="utf-8")
+                app.app_updates.downloaded=None
+                with patch("app_update.check_for_update",side_effect=OSError("测试网络异常 https://example.org/a?secret=abc")):
+                    app.app_updates.start()
+                    wait_for(lambda:app.app_updates.button.cget("text")=="更新失败 · 重试","Update failure did not appear")
                 (app.store/"logs/hang.log").write_text("test diagnostic",encoding="utf-8")
                 before_windows=[w for w in root.winfo_children() if isinstance(w,ctk.CTkToplevel)]
-                app.show_logs();log_page=app.log_page
+                app.show_home();app.log_nav.invoke();log_page=app.log_page
                 wait_for(lambda:log_page.winfo_ismapped() and not app.task_page.winfo_ismapped(),"Log view not in main window")
                 wait_for(lambda:log_page.displayed_source=="应用日志","Log page failed to read app.log")
-                assert "test runtime" in log_page.current and "secret=abc" not in log_page.current
+                for text in ("Nexora v"+VERSION+" 启动","应用更新：检查版本失败","测试网络异常",
+                             "Pzb：解析完成","Pzb：已保存","Hex：对比完成"):
+                    assert text in log_page.current,text
+                assert "secret=abc" not in log_page.current
+                assert not app.fetch_heading.winfo_ismapped()
                 assert [w for w in root.winfo_children() if isinstance(w,ctk.CTkToplevel)]==before_windows
                 log_page.auto.set(False);log_page.select_source("卡顿诊断")
                 wait_for(lambda:log_page.displayed_source=="卡顿诊断" and "test diagnostic" in log_page.current,"Log source selection failed")
@@ -1075,7 +1106,7 @@ if __name__=="__main__":
                 app.update_dialog.destroy();report["modal_watchdog_guard"]=True;report["nonblocking_update_result"]=True
                 class SlowShutdown:
                     def __init__(self):
-                        self.stopped=threading.Event();self.log=type("Log",(),{"info":lambda *args:None})()
+                        self.stopped=threading.Event()
                     def stop(self):pass
                 app.worker=SlowShutdown()
                 started=time.monotonic();app.close();root.update_idletasks()
@@ -1088,7 +1119,9 @@ if __name__=="__main__":
             except Exception:pass
         finally:
             Path(sys.argv[2]).write_text(json.dumps(report,indent=2),encoding="utf-8")
+            if app:app.log.close()
             root.destroy()
+            store.cleanup()
         sys.exit(0 if report.get("ok") else 1)
     startup = None
     if len(sys.argv)==3 and sys.argv[1] in (app_install.READY_FLAG,app_install.RESULT_FLAG):
@@ -1104,9 +1137,12 @@ if __name__=="__main__":
                     root.after(100,notify_installer)
                 else:
                     app_install.acknowledge_startup(startup.state)
+                    app.log.info("应用更新：v%s 已启动", VERSION)
         root.after(250,notify_installer)
     elif startup and sys.argv[1]==app_install.RESULT_FLAG:
         result=app_install.result_message(startup.state)
         if result:
+            app.log.warning("应用更新：恢复原版本 v%s，安装失败原因：%s",VERSION,result)
             root.after(100,lambda:app.native_dialog(messagebox.showwarning,"更新未完成",result,parent=root))
-    root.mainloop()
+    try:root.mainloop()
+    finally:app.log.close()

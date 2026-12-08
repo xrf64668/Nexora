@@ -13,6 +13,7 @@ from unittest.mock import patch
 import app_install
 from app_update import AppRelease
 from nexora_version import VERSION
+from runtime import tail
 
 
 class AppInstallTests(unittest.TestCase):
@@ -158,6 +159,12 @@ def verify_windows_installer(executable):
             assert result.is_file() and not app_install.result_message(plan.state), "Native installer failed or timed out"
             assert new_pid and ready["version"] == VERSION
             assert app_install.file_identity(target) != plan.original_id and not plan.backup.exists()
+            log_file = root / "data" / "logs" / "update-install.log"
+            completed = f"v{VERSION} 安装完成，新版本已确认启动"
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and completed not in tail(log_file):
+                time.sleep(0.1)
+            assert completed in tail(log_file), "Native installer did not log completion"
             print(f"Verified native Windows replacement and restart for Nexora {VERSION}")
         finally:
             if parent.poll() is None:

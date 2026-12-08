@@ -202,8 +202,11 @@ class HexPage(ctk.CTkFrame):
                 with doc.open():
                     pass
         except (OSError, ValueError) as exc:
+            self.app.log.warning("Hex：打开文件失败：%s", exc)
             self.note.configure(text=f"打开文件失败 · {exc}")
             return False
+        self.app.log.info("Hex：打开 %s 个文件（%s 字节）", len(files),
+                          " / ".join(str(doc.size) for doc in files))
         self.set_files(files)
         return True
 
@@ -223,6 +226,7 @@ class HexPage(ctk.CTkFrame):
 
     def show_difference_count(self, result):
         changed, only_a, only_b = result
+        self.app.log.info("Hex：对比完成，不同 %s 字节，仅 A %s 字节，仅 B %s 字节", changed, only_a, only_b)
         text = "文件内容相同" if not any(result) else f"不同 {changed:,} B   ·   仅 A {only_a:,} B   ·   仅 B {only_b:,} B"
         self.diff_status.configure(text=text)
 
@@ -284,6 +288,7 @@ class HexPage(ctk.CTkFrame):
             read_length = context + length + (3 if text_view else 0)
             raw_chunks = [doc.read(start - context, read_length) for doc in self.files]
         except OSError as exc:
+            self.app.log.warning("Hex：读取显示内容失败：%s", exc)
             self.note.configure(text=str(exc))
             return
         chunks = [raw[context:context + length] for raw in raw_chunks]
@@ -444,6 +449,7 @@ class HexPage(ctk.CTkFrame):
         try:
             raw = self.files[self.side].read(self.cursor, 8)
         except OSError as exc:
+            self.app.log.warning("Hex：读取选中字节失败：%s", exc)
             self.note.configure(text=str(exc))
             return
         which = f"    {'AB'[self.side]}" if len(self.files) == 2 else ""
@@ -462,6 +468,7 @@ class HexPage(ctk.CTkFrame):
                 self.clipboard_append(data.hex().upper())
                 self.note.configure(text="已复制字节")
             except OSError as exc:
+                self.app.log.warning("Hex：复制字节失败：%s", exc)
                 self.note.configure(text=str(exc))
         return "break"
 
@@ -509,7 +516,7 @@ class HexPage(ctk.CTkFrame):
         def worker():
             try:
                 value = work(cancel)
-            except (OSError, ValueError) as exc:
+            except Exception as exc:
                 value = exc
             self.results.put((kind, cancel, value, complete))
 
@@ -528,6 +535,7 @@ class HexPage(ctk.CTkFrame):
                 del self.operations[kind]
                 if isinstance(value, Exception):
                     target = self.diff_status if kind == "compare" else self.note
+                    self.app.log.warning("Hex：%s失败：%s", "对比" if kind == "compare" else "查找", value)
                     target.configure(text=str(value))
                 else:
                     complete(value)

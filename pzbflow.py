@@ -1,4 +1,4 @@
-"""PzbFlow desktop page."""
+"""Pzb desktop page."""
 import queue, threading, re, json
 from tkinter import filedialog, ttk, messagebox
 from pathlib import Path
@@ -24,16 +24,14 @@ class ArchivePage(ctk.CTkFrame):
         try:self.upstream_build=int(json.loads(self.version_file.read_text(encoding="utf-8"))["build"])
         except (OSError,ValueError,KeyError,TypeError):pass
         self.grid_columnconfigure(0,weight=1); self.grid_rowconfigure(5,weight=1)
-        ctk.CTkLabel(self,text="PzbFlow",font=ctk.CTkFont(size=28,weight="bold")).grid(row=0,column=0,sticky="w",padx=26,pady=(26,4))
-        version_row=ctk.CTkFrame(self,fg_color="transparent")
-        version_row.grid(row=1,column=0,sticky="ew",padx=26,pady=(0,12));version_row.grid_columnconfigure(0,weight=1)
-        self.upstream_label=ctk.CTkLabel(version_row,text=self.upstream_text(),text_color="gray",anchor="w")
-        self.upstream_label.grid(row=0,column=0,sticky="ew")
-        self.upstream_button=ctk.CTkButton(version_row,text="检查 pzb 更新",width=122,command=self.check_upstream)
-        self.upstream_button.grid(row=0,column=1,sticky="e")
+        header=ctk.CTkFrame(self,fg_color="transparent")
+        header.grid(row=1,column=0,sticky="ew",padx=26,pady=(26,12))
+        ctk.CTkLabel(header,text="Pzb",font=ctk.CTkFont(size=28,weight="bold")).pack(side="left")
+        self.upstream_button=ctk.CTkButton(header,text="检查 pzb 更新",width=122,command=self.check_upstream)
+        self.upstream_button.pack(side="right")
         source=ctk.CTkFrame(self,fg_color="transparent")
         source.grid(row=2,column=0,sticky="ew",padx=26,pady=4);source.grid_columnconfigure(0,weight=1)
-        self.url=ctk.CTkEntry(source,placeholder_text="输入在线 ZIP / IPSW 地址")
+        self.url=ctk.CTkEntry(source,placeholder_text="输入地址")
         self.url.grid(row=0,column=0,sticky="ew",padx=(0,8))
         self.remote_button=ctk.CTkButton(source,text="解析",width=74,command=lambda:self.start(self.url.get().strip(),True))
         self.remote_button.grid(row=0,column=1,padx=4)
@@ -93,7 +91,7 @@ class ArchivePage(ctk.CTkFrame):
     def connection_settings(self):
         if self.connection_dialog and self.connection_dialog.winfo_exists():
             self.connection_dialog.lift();return
-        d=ctk.CTkToplevel(self.app.root);self.connection_dialog=d;d.title("PzbFlow · 连接设置");d.geometry("475x325");d.transient(self.app.root)
+        d=ctk.CTkToplevel(self.app.root);self.connection_dialog=d;d.title("Pzb · 连接设置");d.geometry("475x325");d.transient(self.app.root)
         content=ctk.CTkFrame(d,fg_color="transparent");content.pack(fill="both",expand=True,padx=22,pady=16)
         ctk.CTkLabel(content,text="HTTPS 身份认证",font=ctk.CTkFont(size=18,weight="bold")).pack(anchor="w",pady=(0,10))
         user=ctk.CTkEntry(content,placeholder_text="用户名（可选）");user.pack(fill="x",pady=4)
@@ -124,11 +122,10 @@ class ArchivePage(ctk.CTkFrame):
                     self.app.native_dialog(messagebox.showwarning,"设置无效","请先输入对应的 HTTPS ZIP 地址。",parent=d);return
             self.credentials=(u,password.get()) if u else None;self.ca_file=ca[0];self.connection_origin=origin;d.destroy()
         ctk.CTkButton(content,text="保存",command=save,width=90).pack(anchor="e")
-    def upstream_text(self):
-        return "内置 ZIP 浏览引擎 · pzb 上游 "+(f"Build {self.upstream_build}" if self.upstream_build is not None else "尚未检查")
     def check_upstream(self):
         if self.checking_upstream or self.closed:return
         self.checking_upstream=True;self.upstream_button.configure(state="disabled",text="正在检查…")
+        self.app.log.info("Pzb：检查上游版本")
         def work():
             try:self.upstream_results.put((True,check_latest()))
             except Exception as exc:self.upstream_results.put((False,str(exc)))
@@ -140,16 +137,17 @@ class ArchivePage(ctk.CTkFrame):
         except queue.Empty:self.after(150,self.poll_upstream);return
         self.checking_upstream=False;self.upstream_button.configure(state="normal",text="检查 pzb 更新")
         if not ok:
-            self.upstream_label.configure(text=self.upstream_text()+" · 检查失败")
+            self.app.log.warning("Pzb：上游版本检查失败：%s",result)
             self.app.native_dialog(messagebox.showwarning,"pzb 更新检测失败",str(result)[:1600],parent=self.app.root)
             return
         previous=self.upstream_build;self.upstream_build=result
-        suffix=" · 发现上游新版本" if previous is not None and result>previous else " · 已检查"
-        self.upstream_label.configure(text=self.upstream_text()+suffix)
+        self.app.log.info("Pzb：上游版本 Build %s",result)
         try:
             self.version_file.parent.mkdir(parents=True,exist_ok=True)
             self.version_file.write_text(json.dumps({"build":result}),encoding="utf-8")
-        except OSError:pass
+        except OSError as exc:self.app.log.warning("Pzb：保存上游版本记录失败：%s",exc)
+        title="发现 pzb 上游新版本" if previous is not None and result>previous else "pzb 版本检查结果"
+        self.app.native_dialog(messagebox.showinfo,title,f"上游稳定版 Build {result}",parent=self.app.root)
     def set_directory(self,path):
         self.path_entry.delete(0,"end");self.path_entry.insert(0,path);self.render()
     def parent_directory(self):
@@ -230,6 +228,7 @@ class ArchivePage(ctk.CTkFrame):
             self.file_progress_label.configure(text="等待文件数据…")
             self.current_download.grid(row=8, column=0, sticky="ew", padx=26, pady=(0, 12))
         self.status.configure(text=f"正在{'下载' if remote else '解压'} {len(names)} 个文件…")
+        self.app.log.info("Pzb：%s %s 个文件", "下载" if remote else "解压", len(names))
         def progress(*value):
             self.extraction.put(("progress",value))
         def work():
@@ -249,6 +248,7 @@ class ArchivePage(ctk.CTkFrame):
         self.after(100,self.poll_extraction)
     def cancel_extraction(self):
         self.cancel.set();self.cancel_button.configure(state="disabled",text="取消中…")
+        self.app.log.info("Pzb：请求取消当前任务")
     def poll_extraction(self):
         if self.closed:return
         while True:
@@ -277,8 +277,13 @@ class ArchivePage(ctk.CTkFrame):
             if kind=="done":
                 successful,failed=result;prefix="已取消 · " if self.cancel.is_set() else ""
                 self.status.configure(text=f"{prefix}已保存 {len(successful)} 项 · 失败 {len(failed)} 项 · 跳过 {self.skipped} 项")
+                self.app.log.info("Pzb：%s已保存 %s 项，失败 %s 项，跳过 %s 项",prefix,len(successful),len(failed),self.skipped)
+                for name,reason in failed[:10]:
+                    self.app.log.warning("Pzb：处理 %s 失败：%s",name,reason)
                 if failed:self.app.native_dialog(messagebox.showwarning,"下载结果" if self.remote_source else "解压结果","\n".join(f"{name}: {reason}" for name,reason in failed[:10]),parent=self.app.root)
-            else:self.status.configure(text=("下载失败：" if self.remote_source else "解压失败：")+result[:120])
+            else:
+                self.app.log.warning("Pzb：%s失败：%s","下载" if self.remote_source else "解压",result)
+                self.status.configure(text=("下载失败：" if self.remote_source else "解压失败：")+result[:120])
             return
     def open_local(self):
         path=self.app.native_dialog(filedialog.askopenfilename,parent=self.app.root,filetypes=[("ZIP 压缩包","*.zip"),("所有文件","*")])
@@ -296,7 +301,9 @@ class ArchivePage(ctk.CTkFrame):
         try:
             credentials, ca_file = self.connection_for(source) if remote else (None, None)
         except ValueError as exc:
+            self.app.log.warning("Pzb：连接设置无效：%s",exc)
             self.status.configure(text=str(exc));return
+        self.app.log.info("Pzb：开始解析%s压缩包", "远程" if remote else "本地")
         self.busy=True
         self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
         self.current_download.grid_remove()
@@ -320,10 +327,13 @@ class ArchivePage(ctk.CTkFrame):
         self.remote_button.configure(state="normal");self.local_button.configure(state="normal")
         if ok:
             self.rows,self.remote_version=result
+            self.app.log.info("Pzb：解析完成，读取 %s 条目录记录",len(self.rows))
             self.local_source=self.pending_local;self.remote_source=self.pending_remote
             self.preserve_checkbox.configure(variable=self.remote_preserve_structure if self.remote_source else self.preserve_structure)
             self.render()
-        else:self.status.configure(text="解析失败："+result[:160])
+        else:
+            self.app.log.warning("Pzb：解析失败：%s",result)
+            self.status.configure(text="解析失败："+result[:160])
     def schedule_render(self):
         if self.job:self.after_cancel(self.job)
         self.job=self.after(250,self.render)

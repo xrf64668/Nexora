@@ -2,17 +2,22 @@
 import copy, logging, logging.handlers, queue, time, threading, re, traceback, os, sys
 from pathlib import Path
 from engine import Engine, find_engine, load_state, save_state
-from nexora_version import VERSION
 from tasks import Controller, new_task, target, prepare_batch
 MAX_LOG_BYTES=2*1024*1024
 def redact(value):
     return re.sub(r'https?://[^\s"\']+',lambda m:m.group(0).split("?")[0].split("#")[0] if "@" not in m.group(0) else "[URL]",str(value))
 class LogService:
-    def __init__(self,store):
-        self.directory=Path(store)/"logs";self.directory.mkdir(parents=True,exist_ok=True)
+    def __init__(self,store,filename="app.log"):
+        self.directory=Path(store)/"logs";self.startup_error=None;self.listener=None
+        self.logger=logging.Logger("nexora",logging.INFO)
+        self.logger.addHandler(logging.NullHandler())
+        try:
+            self.directory.mkdir(parents=True,exist_ok=True)
+            self.handler=logging.handlers.RotatingFileHandler(self.directory/filename,maxBytes=MAX_LOG_BYTES,backupCount=3,encoding="utf-8")
+        except OSError as exc:
+            self.startup_error=exc
+            return
         self.queue=queue.Queue()
-        self.logger=logging.getLogger("fetchflow."+str(id(self)));self.logger.setLevel(logging.INFO);self.logger.propagate=False
-        self.handler=logging.handlers.RotatingFileHandler(self.directory/"app.log",maxBytes=MAX_LOG_BYTES,backupCount=3,encoding="utf-8")
         self.handler.setFormatter(logging.Formatter("%(asctime)s  %(levelname)-7s [%(threadName)s] %(message)s",datefmt="%Y-%m-%d %H:%M:%S"))
         self.qhandler=logging.handlers.QueueHandler(self.queue)
         self.logger.addHandler(self.qhandler);self.listener=logging.handlers.QueueListener(self.queue,self.handler);self.listener.start()
@@ -20,7 +25,11 @@ class LogService:
     def warning(self,message,*args):self.logger.warning(redact(message % args if args else message))
     def error(self,message,*args):self.logger.error(redact(message % args if args else message))
     def close(self):
-        self.listener.stop();self.handler.close();self.logger.removeHandler(self.qhandler)
+        if self.listener is not None:
+            self.logger.removeHandler(self.qhandler)
+            self.listener.stop()
+            self.handler.close()
+            self.listener=None
 def tail(path,max_bytes=128*1024,max_lines=900):
     try:
         with Path(path).open("rb") as f:
@@ -53,8 +62,9 @@ class InstanceLock:
 
 class Runtime:
     """All mutations run on one worker. UI gets detached snapshots, never RPC calls."""
-    def __init__(self,store,engine_factory=Engine,engine_lookup=find_engine,interval=0.6):
-        self.store=Path(store);self.statefile=self.store/"tasks.json";self.log=LogService(self.store)
+    def __init__(self,store,engine_factory=Engine,engine_lookup=find_engine,interval=0.6,*,log=None):
+        self.store=Path(store);self.statefile=self.store/"tasks.json"
+        self.log=LogService(self.store) if log is None else log;self.owns_log=log is None
         self.commands=queue.Queue();self.events=queue.Queue();self.snapshots=queue.Queue(maxsize=1)
         self.engine_factory=engine_factory;self.engine_lookup=engine_lookup;self.interval=interval
         self.thread=threading.Thread(target=self.run,name="DownloadWorker",daemon=True);self.lock=InstanceLock(self.store/"instance.lock")
@@ -179,13 +189,17 @@ class Runtime:
         try:
             acquired=self.lock.acquire()
         except OSError as e:
-            self.log.error("实例锁启动失败：%s",e);self.emit("instance_busy","无法创建实例锁，请检查应用数据目录权限。");self.closing=True;self.log.close();self.stopped.set();return
+            self.log.error("实例锁启动失败：%s",e);self.emit("instance_busy","无法创建实例锁，请检查应用数据目录权限。");self.closing=True
+            if self.owns_log:self.log.close()
+            self.stopped.set();return
         if not acquired:
-            self.log.warning("已有 FetchFlow 实例在运行或退出，不启动第二个下载内核")
-            self.emit("instance_busy","另一个 FetchFlow 实例仍在运行或正在安全退出，请稍后重新打开。")
-            self.closing=True;self.log.close();self.stopped.set();return
+            self.log.warning("已有 Nexora 实例在运行或退出，跳过 Aria2 内核启动")
+            self.emit("instance_busy","另一个 Nexora 实例仍在运行或正在安全退出，请稍后重新打开。")
+            self.closing=True
+            if self.owns_log:self.log.close()
+            self.stopped.set();return
         try:
-            self.log.info("Nexora %s · FetchFlow 后台服务启动", VERSION)
+            self.log.info("Aria2 后台服务启动")
             state=load_state(self.statefile);self.controller=Controller(state.get("tasks",[]));self.directory=state.get("directory",self.directory);self.threads=state.get("threads",16)
             self.log.info("已读取 %s 个历史任务",len(self.controller.tasks));self.publish()
             next_tick=0
@@ -203,6 +217,6 @@ class Runtime:
             try:
                 self.log.info("正在保存任务并关闭内核");self.persist(True);self.stop_engine();self.persist(True)
                 self.log.info("后台服务已安全停止，退出用时 %.3f 秒",time.monotonic()-started)
-                self.log.close()
             finally:
+                if self.owns_log:self.log.close()
                 self.lock.release();self.stopped.set()

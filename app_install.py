@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app_update import cancel_check, package_matches
 from nexora_version import VERSION
-from runtime import InstanceLock
+from runtime import InstanceLock, LogService
 
 APP_ID = "com.nexora.app"
 APPLY_FLAG = "--nexora-apply-update"
@@ -303,25 +303,32 @@ def run_installer(state):
     if not lock.acquire():
         write_result(plan.state, "已有更新任务在运行")
         return 1
+    log = LogService(plan.state.parent.parent, "update-install.log")
     try:
+        log.info("应用更新：等待原进程退出，准备替换为 v%s", plan.version)
         (plan.state / "waiting").touch(exist_ok=False)
         wait_for_exit(plan.pid)
         try:
             apply_staged_install(plan)
         except Exception as exc:
+            log.error("应用更新：安装或重启 v%s 失败（%s）：%s", plan.version, type(exc).__name__, exc)
             write_result(plan.state, str(exc))
             recover = plan.backup if plan.backup.exists() else plan.original
             if recover == plan.original and file_identity(plan.target) == plan.original_id:
                 shutil.rmtree(plan.work, ignore_errors=True)
             start_application(recover, RESULT_FLAG, plan.state)
+            log.info("应用更新：已请求重新打开原版本")
             return 1
         shutil.rmtree(plan.work, ignore_errors=True)
         write_result(plan.state)
+        log.info("应用更新：v%s 安装完成，新版本已确认启动", plan.version)
         return 0
     except Exception as exc:
+        log.error("应用更新：安装助手失败（%s）：%s", type(exc).__name__, exc)
         write_result(plan.state, str(exc))
         return 1
     finally:
+        log.close()
         lock.release()
 
 
