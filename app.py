@@ -1,5 +1,6 @@
 """Nexora desktop workspace with integrated tools."""
 import os, sys, time, threading, queue, webbrowser, subprocess, traceback, uuid, faulthandler, tkinter as tk
+import app_update
 from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -253,6 +254,113 @@ class LogPage(ctk.CTkFrame):
     def destroy(self):
         self.deactivate();super().destroy()
 
+class AppUpdatePanel(ctk.CTkFrame):
+    CHECK_LABEL = f"检查更新 · v{VERSION}"
+
+    def __init__(self, parent, app):
+        super().__init__(parent, fg_color="transparent")
+        self.app = app
+        self.events = queue.Queue()
+        self.cancel = threading.Event()
+        self.startup_id = self.poll_id = None
+        self.busy = False
+        self.downloaded = None
+        self.grid_columnconfigure(0, weight=1)
+        self.button = btn(self, self.CHECK_LABEL, self.activate, width=160)
+        self.button.grid(row=0, column=0, sticky="ew")
+
+    def schedule_startup(self):
+        self.startup_id = self.after(650, self.check_at_startup)
+
+    def check_at_startup(self):
+        self.startup_id = None
+        self.start(automatic=True)
+
+    def activate(self):
+        if self.downloaded is not None and self.downloaded.is_file():
+            if sys.platform == "darwin":
+                try:
+                    subprocess.Popen(["open", str(self.downloaded)])
+                except OSError:
+                    self.app.open_folder({"directory": str(self.downloaded.parent)})
+            else:
+                self.app.open_folder({"directory": str(self.downloaded.parent)})
+        else:
+            self.downloaded = None
+            self.start()
+
+    def start(self, automatic=False):
+        if self.busy or self.downloaded is not None or self.cancel.is_set():
+            return
+        if self.startup_id is not None:
+            self.after_cancel(self.startup_id)
+            self.startup_id = None
+        self.busy = True
+        self.button.configure(text="正在检查更新…", state="disabled")
+        directory = self.app.store / "updates"
+
+        def work():
+            release = None
+            try:
+                release = app_update.check_for_update(cancel=self.cancel)
+                if release is None:
+                    self.events.put(("current", automatic))
+                    return
+                self.events.put(("progress", (release.version, 0)))
+                last_percent = 0
+
+                def progress(done, total):
+                    nonlocal last_percent
+                    percent = done * 100 // total
+                    if percent != last_percent:
+                        self.events.put(("progress", (release.version, percent)))
+                        last_percent = percent
+
+                path = app_update.download_update(release, directory, progress, self.cancel)
+                self.events.put(("ready", (release.version, path)))
+            except Exception as exc:
+                self.events.put(("error", (not automatic or release is not None, str(exc))))
+
+        threading.Thread(target=work, name="NexoraAppUpdate", daemon=True).start()
+        self.poll_id = self.after(100, self.poll)
+
+    def poll(self):
+        self.poll_id = None
+        while True:
+            try:
+                kind, value = self.events.get_nowait()
+            except queue.Empty:
+                if self.busy:
+                    self.poll_id = self.after(100, self.poll)
+                return
+            if kind == "progress":
+                version, percent = value
+                self.button.configure(text=f"下载 v{version} · {percent}%")
+                continue
+            self.busy = False
+            button_text = self.CHECK_LABEL
+            if kind == "ready":
+                version, self.downloaded = value
+                action = "打开更新包" if sys.platform == "darwin" else "查看更新包"
+                button_text = f"{action} · v{version}"
+            elif kind == "current" and not value:
+                button_text = f"已是最新 · v{VERSION}"
+            elif kind == "error":
+                show_error, reason = value
+                if self.app.worker:
+                    self.app.worker.log.warning("Nexora 应用更新失败：%s", reason)
+                if show_error:
+                    button_text = "更新失败 · 重试"
+            self.button.configure(text=button_text, state="normal")
+
+    def shutdown(self):
+        self.cancel.set()
+        for callback_id in (self.startup_id, self.poll_id):
+            if callback_id is not None:
+                self.after_cancel(callback_id)
+        self.startup_id = self.poll_id = None
+
+
 class App:
     def __init__(self,root,start_worker=True):
         self.root=root;root.title("Nexora");root.geometry("1120x720");root.minsize(880,640);root.configure(fg_color=BG)
@@ -262,6 +370,7 @@ class App:
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         self.build();root.protocol("WM_DELETE_WINDOW",self.close)
         if start_worker:
+            self.app_updates.schedule_startup()
             try:
                 self.worker=Runtime(self.store);self.worker.start()
                 root.report_callback_exception=self.callback_error
@@ -300,7 +409,7 @@ class App:
         r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
         side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(12,weight=1)
-        brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(26,22))
+        brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(22,14))
         label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
@@ -314,9 +423,9 @@ class App:
             b.grid(row=i+6,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
         self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=13,column=0,sticky="ew",padx=18,pady=(8,4))
         self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,9),sticky="ew")
+        self.log_nav=btn(side,"运行日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,5),sticky="ew")
         self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button,self.log_nav)
-        label(side,f"v{VERSION}",11,MUTED).grid(row=16,column=0,pady=(0,18))
+        self.app_updates=AppUpdatePanel(side,self);self.app_updates.grid(row=16,column=0,sticky="ew",padx=14,pady=(0,10))
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
@@ -638,6 +747,7 @@ class App:
     def close(self):
         if self.closing:return
         self.closing=True;self.watch_stop.set()
+        self.app_updates.shutdown()
         if self.log_page:self.log_page.deactivate()
         if self.archive_page:self.archive_page.shutdown()
         if self.hex_page:self.hex_page.shutdown()
@@ -682,6 +792,30 @@ if __name__=="__main__":
             report["empty_no_scrollbar"]=True
             with tempfile.TemporaryDirectory() as folder:
                 from types import SimpleNamespace
+                from unittest.mock import patch
+                test_download_ready=threading.Event()
+                test_update=app_update.AppRelease("9.0.1","Nexora-9.0.1-test.pkg",4,"0"*64)
+                staged_update=Path(folder)/test_update.filename
+                def download_for_test(release,directory,progress,cancel):
+                    assert release==test_update and directory==app.store/"updates"
+                    progress(2,4)
+                    if not test_download_ready.wait(5):
+                        raise TimeoutError("Test update download did not resume")
+                    staged_update.write_bytes(b"test")
+                    progress(4,4)
+                    return staged_update
+                with patch("app_update.check_for_update",return_value=test_update) as check, \
+                        patch("app_update.download_update",side_effect=download_for_test) as download:
+                    app.app_updates.schedule_startup()
+                    try:
+                        wait_for(lambda:"50%" in app.app_updates.button.cget("text"),"Startup update did not download")
+                    finally:
+                        test_download_ready.set()
+                    wait_for(lambda:app.app_updates.downloaded==staged_update,"Did not show downloaded update")
+                    assert app.app_updates.button.cget("state")=="normal"
+                    check.assert_called_once()
+                    download.assert_called_once()
+                report["automatic_app_update_download"]=True
                 first_bin=Path(folder)/"A 文件.bin";second_bin=Path(folder)/"B 文件.bin"
                 shared=b"\x00"+bytes(range(27))+"文本".encode()+bytes(range(6))
                 first_bin.write_bytes(b"ABC"+shared)

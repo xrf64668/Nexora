@@ -23,6 +23,8 @@ Nexora 是模块化、多功能桌面工具工作台。
 
 在 [GitHub Releases](https://github.com/xrf64668/Nexora/releases/latest) 下载 macOS Apple Silicon、macOS Intel 或 Windows x64 安装包。三个平台通过单元测试、下载引擎校验和 UI 自检后，GitHub Actions 会发布新版本。
 
+从 Nexora 1.0.13 起，启动时自动检查稳定版。发现新版本后会后台下载当前平台的更新包，侧栏显示下载进度，校验 SHA-256 后可打开 macOS 安装包或查看 Windows EXE 的保存位置。侧栏也可手动检查更新。
+
 历史 FetchFlow 数据目录保留，以便原任务与配置继续使用。macOS 安装包使用 ad-hoc 签名，Windows EXE 未签名。
 
 ## 开发
