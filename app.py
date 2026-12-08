@@ -5,6 +5,7 @@ import app_update
 from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
+from calculator_page import CalculatorPage
 from engine import data_dir, human, eta, load_state, save_state
 from hexflow import HexPage
 from nexora_version import VERSION
@@ -399,7 +400,7 @@ class App:
         self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
         self.filter="all";self.page="home";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
         self.task_page=None;self.aria2_status="准备就绪"
-        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None
+        self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None;self.calculator_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         try:self.build()
         except Exception:
@@ -463,6 +464,7 @@ class App:
             "tasks": ("Aria2","下载工具",self.show_aria2),
             "archive": ("Pzb","文件工具",self.show_archive),
             "hex": ("Hex","文件工具",self.show_hex),
+            "calculator": ("程序员计算器","开发工具",self.show_calculator),
         }
         self.favorites_file=self.store/"favorites.json"
         saved_favorites=load_state(self.favorites_file)
@@ -482,6 +484,7 @@ class App:
         self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
         self.main_status=label(r,"",12,MUTED,anchor="w")
         r.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda _:self.new_download())
+        r.bind("<KeyPress>",self.handle_tool_key)
         self.show_home()
     def set_main_status(self,text):
         self.main_status.configure(text=text)
@@ -592,6 +595,7 @@ class App:
         if getattr(self,"home_page",None):self.home_page.grid_remove()
         if self.archive_page:self.archive_page.grid_remove()
         if self.hex_page:self.hex_page.grid_remove()
+        if self.calculator_page:self.calculator_page.grid_remove()
         if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
     def bind_tool_menu(self, button, key):
         callback=lambda event:self.show_tool_menu(event,key)
@@ -626,7 +630,8 @@ class App:
             p=self.home_page;p.grid_columnconfigure(0,weight=1);p.grid_rowconfigure(2,weight=1)
             label(p,"工具首页",28,TEXT,"bold").grid(row=0,column=0,sticky="w",padx=26,pady=(28,18))
             category=ctk.StringVar(value="全部")
-            controls=ctk.CTkSegmentedButton(p,values=["全部","下载工具","文件工具"],variable=category,command=lambda _:render())
+            categories=list(dict.fromkeys(item[1] for item in self.tools.values()))
+            controls=ctk.CTkSegmentedButton(p,values=["全部",*categories],variable=category,command=lambda _:render())
             controls.grid(row=1,column=0,sticky="w",padx=26,pady=(0,22))
             grid=ctk.CTkFrame(p,fg_color="transparent");grid.grid(row=2,column=0,sticky="nsew",padx=20)
             self.tool_cards={}
@@ -643,11 +648,18 @@ class App:
                     for y in range(55,120,15):
                         d.rounded_rectangle((90 if (y//15)%2 else 98,y,105 if (y//15)%2 else 113,y+8),radius=2,fill="white")
                     d.rounded_rectangle((87,125,115,138),radius=4,outline="white",width=5)
-                else:
+                elif key=="hex":
                     d.rounded_rectangle((4,4,188,188),radius=44,fill="#266D71")
                     d.line([(72,61),(42,96),(72,131)],fill="white",width=10,joint="curve")
                     d.line([(120,61),(150,96),(120,131)],fill="white",width=10,joint="curve")
                     d.line((106,65,86,128),fill="#AFE3D6",width=9)
+                else:
+                    d.rounded_rectangle((4,4,188,188),radius=44,fill="#6756AE")
+                    d.rounded_rectangle((47,37,145,155),radius=14,outline="white",width=9)
+                    d.rounded_rectangle((65,57,127,77),radius=5,fill="#DCD5FF")
+                    for x in (67,105):
+                        for y in (91,121):
+                            d.rounded_rectangle((x,y,x+20,y+17),radius=4,fill="white")
                 logo=ctk.CTkImage(light_image=image,size=(76,76))
                 tile=ctk.CTkButton(grid,text=name,image=logo,compound="top",command=action,
                     width=146,height=146,corner_radius=18,fg_color="transparent",hover_color=CARD,
@@ -673,6 +685,14 @@ class App:
         if self.hex_page is None:self.hex_page=HexPage(self.workspace,self)
         self.hex_page.grid(row=0,column=0,sticky="nsew")
         self.page="hex";self.refresh_navigation()
+    def show_calculator(self):
+        self._hide_pages()
+        if self.calculator_page is None:self.calculator_page=CalculatorPage(self.workspace)
+        self.calculator_page.grid(row=0,column=0,sticky="nsew")
+        self.calculator_page.focus_set()
+        self.page="calculator";self.refresh_navigation()
+    def handle_tool_key(self,event):
+        if self.page=="calculator":return self.calculator_page.key_pressed(event)
     def refresh_navigation(self):
         for key,button in (*self.favorite_buttons.items(),("home",self.home_nav),("logs",self.log_nav)):
             active=self.page==key
@@ -907,8 +927,38 @@ if __name__=="__main__":
             assert app.task_page is None
             assert app.log_nav.winfo_ismapped() and app.archive_page.url.cget("placeholder_text")=="输入地址"
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
-            assert len(app.tool_cards)==3 and all(tile.winfo_ismapped() for tile in app.tool_cards.values())
+            assert len(app.tool_cards)==4 and all(tile.winfo_ismapped() for tile in app.tool_cards.values())
             report["workspace_navigation"]=True;report["tool_icons"]=True
+            app.tool_cards["calculator"].invoke();root.update()
+            calculator=app.calculator_page
+            assert app.page=="calculator" and calculator.master is app.workspace
+            assert calculator.winfo_ismapped() and not app.home_page.winfo_ismapped()
+            calculator.change_width("QWORD")
+            calculator.values["HEX"].set("0xFFFFFFFFFFFFFFFF")
+            assert calculator.values["DEC"].get()=="-1"
+            assert calculator.values["UDEC"].get()=="18446744073709551615"
+            assert len(calculator.bit_buttons)==64 and calculator.bit_buttons[63].cget("text")=="1"
+            calculator.bit_buttons[63].invoke()
+            assert calculator.values["HEX"].get()=="7FFFFFFFFFFFFFFF"
+            calculator.change_width("BYTE")
+            calculator.change_mode("BIN")
+            assert calculator.keys["F"].cget("state")=="disabled"
+            calculator.keys["clear"].invoke()
+            calculator.keys["1"].invoke()
+            calculator.keys["LSH"].invoke()
+            calculator.keys["1"].invoke()
+            calculator.keys["="].invoke()
+            assert calculator.values["HEX"].get()=="2" and calculator.values["BIN"].get()=="10"
+            with patch.object(calculator,"clipboard_clear"), patch.object(calculator,"clipboard_append") as copy:
+                calculator.copy("BIN")
+                copy.assert_called_once_with("10")
+            calculator.examples_button.invoke()
+            assert calculator.examples.grid_info()
+            calculator.examples_button.invoke()
+            assert not calculator.examples.grid_info()
+            app.show_home()
+            assert not calculator.winfo_ismapped()
+            report["programmer_calculator"]=True
             windows=[widget for widget in root.winfo_children() if isinstance(widget,ctk.CTkToplevel)]
             app.tool_cards["tasks"].invoke();root.update()
             aria2=app.task_page
