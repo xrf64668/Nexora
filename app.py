@@ -129,7 +129,7 @@ class TaskCard(ctk.CTkFrame):
         bottom=ctk.CTkFrame(self,fg_color="transparent");bottom.grid(row=2,column=0,columnspan=2,sticky="ew",padx=18,pady=(0,12));bottom.grid_columnconfigure(0,weight=1)
         self.detail=label(bottom,"",12,MUTED,anchor="w");self.detail.grid(row=0,column=0,sticky="w")
         self.action=btn(bottom,"暂停",lambda:app.toggle(self.t),width=80);self.action.grid(row=0,column=1,padx=(8,6))
-        self.folder=btn(bottom,"目录",lambda:app.open_folder(self.t),width=60);self.folder.grid(row=0,column=2)
+        self.folder=btn(bottom,"目录",lambda:app.open_folder(self.t,parent=app.aria2_window),width=60);self.folder.grid(row=0,column=2)
         self.remove=btn(bottom,"移除",lambda:app.remove(self.t),width=60);self.remove.grid(row=0,column=3,padx=(6,0))
         self.error=label(self,"",11,ORANGE,anchor="w",justify="left",wraplength=530)
         self.signature=None;self.update_card()
@@ -396,7 +396,8 @@ class App:
         self.log=LogService(self.store)
         self.log.info("Nexora v%s 启动（%s）", VERSION, sys.platform)
         self.tasks=[];self.worker=None;self.ready=False;self.version="";self.closing=False
-        self.filter="all";self.page="tasks";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
+        self.filter="all";self.page="home";self.cards={};self.pending=set();self.update_queue=queue.Queue();self.checking=False;self.dialog=None
+        self.aria2_window=None;self.aria2_status="准备就绪"
         self.directory=str(Path.home()/"Downloads");self.threads=16;self.log_page=None;self.archive_page=None;self.hex_page=None
         self.add_request=None;self.add_button=None;self.nav_signature=None;self.engine_signature=None;self.heartbeat=time.monotonic();self.watch_stop=threading.Event();self.modal_depth=0;self.update_dialog=None
         try:self.build()
@@ -407,7 +408,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW",self.close)
         root.report_callback_exception=self.callback_error
         if self.log.startup_error:
-            self.footer.configure(text="无法写入应用日志："+str(self.log.startup_error))
+            self.set_main_status("无法写入应用日志："+str(self.log.startup_error))
         if start_worker:
             self.app_updates.schedule_startup()
             root.after(2500, lambda: threading.Thread(target=app_install.cleanup_installers,
@@ -418,10 +419,10 @@ class App:
                 threading.Thread(target=self.watchdog,name="UIWatchdog",daemon=True).start()
             except Exception as e:
                 self.log.error("Aria2 后台启动失败：%s",e)
-                self.footer.configure(text="后台启动失败："+str(e))
+                self.set_aria2_status("后台启动失败："+str(e))
     def callback_error(self,exc,value,tb):
         self.log.error("界面回调异常：%s","".join(traceback.format_exception(exc,value,tb)))
-        self.footer.configure(text="界面操作异常，请查看运行日志")
+        self.set_main_status("界面操作异常，请查看运行日志")
     def heartbeat_tick(self):
         self.heartbeat=time.monotonic()
         if not self.closing:self.root.after(500,self.heartbeat_tick)
@@ -450,7 +451,7 @@ class App:
     def build(self):
         r=self.root;r.grid_columnconfigure(1,weight=1);r.grid_rowconfigure(0,weight=1)
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
-        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(12,weight=1)
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(3,weight=1)
         brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(22,14))
         with Image.open(Path(__file__).resolve().parent/"assets"/"icon.png") as icon:
             logo=ctk.CTkImage(light_image=icon.copy(),size=(44,44))
@@ -458,7 +459,7 @@ class App:
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
         self.tools={
-            "tasks": ("Aria2","下载工具",lambda:self.switch("all")),
+            "tasks": ("Aria2","下载工具",self.show_aria2),
             "archive": ("Pzb","文件工具",self.show_archive),
             "hex": ("Hex","文件工具",self.show_hex),
         }
@@ -475,18 +476,33 @@ class App:
             self.bind_tool_menu(button,key)
             self.favorite_buttons[key]=button
         self.refresh_favorites()
-        self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=5,column=0,sticky="w",padx=20,pady=(12,5))
+        self.log_nav=btn(side,"日志",self.show_logs,width=160);self.log_nav.grid(row=4,column=0,padx=14,pady=(0,5),sticky="ew")
+        self.app_updates=AppUpdatePanel(side,self);self.app_updates.grid(row=5,column=0,sticky="ew",padx=14,pady=(0,10))
+        self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
+        self.main_status=label(r,"",12,MUTED,anchor="w")
+        self.show_home()
+    def set_main_status(self,text):
+        self.main_status.configure(text=text)
+        self.main_status.grid(row=1,column=1,sticky="ew",padx=26,pady=(0,10))
+    def set_aria2_status(self,text):
+        self.aria2_status=text
+        if self.aria2_window is not None:self.footer.configure(text=text)
+    def build_aria2(self):
+        window=ctk.CTkToplevel(self.root)
+        window.withdraw()
+        window.title("Aria2");window.geometry("1000x680");window.minsize(760,480);window.configure(fg_color=BG)
+        window.grid_columnconfigure(1,weight=1);window.grid_rowconfigure(0,weight=1)
+        window.protocol("WM_DELETE_WINDOW",self.hide_aria2)
+        side=ctk.CTkFrame(window,fg_color=SIDE,corner_radius=0,width=180);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
+        side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(6,weight=1)
+        label(side,"下载任务",11,MUTED,"bold").grid(row=0,column=0,sticky="w",padx=20,pady=(24,8))
         self.nav={}
         for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
-            b=ctk.CTkButton(side,text=name,command=lambda k=key:self.switch(k),anchor="w",height=32,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
-            b.grid(row=i+6,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
-        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=13,column=0,sticky="ew",padx=18,pady=(8,4))
-        self.update_button=btn(side,"检查内核更新",self.check_update,width=160);self.update_button.grid(row=14,column=0,padx=14,pady=(0,9),sticky="ew")
-        self.log_nav=btn(side,"日志",self.show_logs,width=160);self.log_nav.grid(row=15,column=0,padx=14,pady=(0,5),sticky="ew")
-        self.fetch_context=(self.fetch_heading,*self.nav.values(),self.engine_label,self.update_button)
-        self.app_updates=AppUpdatePanel(side,self);self.app_updates.grid(row=16,column=0,sticky="ew",padx=14,pady=(0,10))
-        self.workspace=ctk.CTkFrame(r,fg_color=BG,corner_radius=0);self.workspace.grid(row=0,column=1,sticky="nsew");self.workspace.grid_columnconfigure(0,weight=1);self.workspace.grid_rowconfigure(0,weight=1)
-        main=ctk.CTkFrame(self.workspace,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=0,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
+            b=ctk.CTkButton(side,text=name,command=lambda k=key:self.select_task_filter(k),anchor="w",height=32,corner_radius=8,font=font(13,"bold"),fg_color="transparent",hover_color=("#DDDEE4","#34343A"),text_color=TEXT)
+            b.grid(row=i+1,column=0,sticky="ew",padx=12,pady=2);self.nav[key]=b
+        self.engine_label=label(side,"内核启动中",12,MUTED,anchor="w");self.engine_label.grid(row=7,column=0,sticky="ew",padx=18,pady=(8,4))
+        self.update_button=btn(side,"检查内核更新",self.check_update,width=140);self.update_button.grid(row=8,column=0,padx=14,pady=(0,14),sticky="ew")
+        main=ctk.CTkFrame(window,fg_color=BG,corner_radius=0);self.task_page=main;main.grid(row=0,column=1,sticky="nsew");main.grid_columnconfigure(0,weight=1);main.grid_rowconfigure(2,weight=1)
         head=ctk.CTkFrame(main,fg_color="transparent");head.grid(row=0,column=0,sticky="ew",padx=26,pady=(25,12));head.grid_columnconfigure(0,weight=1)
         self.heading=label(head,"全部任务",26,TEXT,"bold",anchor="w");self.heading.grid(row=0,column=0,sticky="w")
         btn(head,"＋ 新建下载",self.new_download,True,width=130).grid(row=0,column=1,sticky="e")
@@ -495,10 +511,23 @@ class App:
         self.empty=ctk.CTkFrame(main,fg_color=CARD,corner_radius=16,border_width=1,border_color=BORDER)
         label(self.empty,"↓",42,BLUE,"bold").pack(pady=(35,8));label(self.empty,"暂无下载任务",18,TEXT,"bold").pack()
         label(self.empty,"点击新建下载，添加文件链接。",13,MUTED).pack(pady=(4,15));btn(self.empty,"新建下载",self.new_download,True,width=140).pack(pady=(0,35))
-        self.footer=label(main,"准备就绪",12,MUTED,anchor="w");self.footer.grid(row=3,column=0,sticky="ew",padx=28,pady=(0,13))
-        self.root.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda e:self.new_download() if self.page=="tasks" else None)
-        self.switch("all")
-        self.show_home()
+        self.footer=label(main,self.aria2_status,12,MUTED,anchor="w");self.footer.grid(row=3,column=0,sticky="ew",padx=28,pady=(0,13))
+        window.bind("<Command-n>" if sys.platform=="darwin" else "<Control-n>",lambda _:self.new_download())
+        return window
+    def show_aria2(self):
+        if self.closing:return
+        if self.aria2_window is None:self.aria2_window=self.build_aria2()
+        self.aria2_window.deiconify()
+        self.aria2_window.lift()
+        self.aria2_window.focus_set()
+        self.refresh()
+    def hide_aria2(self):
+        if self.aria2_window is None:return
+        for widget in self.aria2_window.winfo_children():
+            if isinstance(widget,ctk.CTkToplevel):widget.destroy()
+        self.aria2_window.withdraw()
+    def aria2_visible(self):
+        return self.aria2_window is not None and self.aria2_window.state() not in ("withdrawn","iconic")
     def poll(self):
         self.heartbeat=time.monotonic()
         try:
@@ -508,9 +537,6 @@ class App:
                 except queue.Empty:pass
                 if snap:
                     self.tasks=snap["tasks"];self.directory=snap["directory"];self.threads=snap["threads"];self.ready=snap["ready"];self.version=snap["version"]
-                    engine_signature=(self.ready,self.version)
-                    if engine_signature!=self.engine_signature:
-                        self.engine_signature=engine_signature;self.engine_label.configure(text=("● aria2 "+self.version) if self.ready else "内核连接中",text_color=GREEN if self.ready else MUTED)
                 # Only process a bounded number per UI cycle.
                 for _ in range(32):
                     try:kind,args=self.worker.events.get_nowait()
@@ -524,13 +550,12 @@ class App:
     def handle_event(self,kind,args):
         if kind=="instance_busy":
             self.native_dialog(messagebox.showinfo,"Nexora",args[0],parent=self.root);self.close();return
-        if kind=="notice":self.footer.configure(text=args[0]);return
+        if kind=="notice":self.set_aria2_status(args[0]);return
         if kind=="done":self.pending.discard(args[0]);self.refresh();return
         if kind=="added":
             self.add_request=None
             if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
-            if self.page=="tasks":self.switch("all")
-            else:self.refresh()
+            self.select_task_filter("all")
             return
         if kind=="batch_added":
             request,summary=args
@@ -540,21 +565,23 @@ class App:
             for key,title in (("duplicates","重复链接"),("invalid","无效链接"),("existing","已有任务"),("renamed","同名自动重命名")):
                 if summary[key]:parts.append(f"{title} {summary[key]} 个")
             if summary["errors"]:parts.append(f"添加失败 {len(summary['errors'])} 个（详情见日志）")
-            text=" · ".join(parts);self.footer.configure(text=text)
+            text=" · ".join(parts);self.set_aria2_status(text)
             if added:
                 if self.dialog and self.dialog.winfo_exists():self.dialog.destroy()
-                if self.page=="tasks":self.switch("all")
-                else:self.refresh()
+                self.select_task_filter("all")
             elif self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
-            if not added or any(summary[k] for k in ("duplicates","invalid","existing","renamed","errors")):
-                self.native_dialog(messagebox.showinfo,"批量添加结果",text,parent=self.root)
+            if self.aria2_visible() and (not added or any(summary[k] for k in ("duplicates","invalid","existing","renamed","errors"))):
+                self.native_dialog(messagebox.showinfo,"批量添加结果",text,parent=self.aria2_window)
             return
         if kind=="error":
             request,msg=args;self.pending.discard(request)
             if request==self.add_request:
                 self.add_request=None
                 if self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
-            self.refresh();self.native_dialog(messagebox.showerror,"操作失败",msg);return
+            self.set_aria2_status("操作失败："+msg)
+            self.refresh()
+            if self.aria2_visible():self.native_dialog(messagebox.showerror,"操作失败",msg,parent=self.aria2_window)
+            return
         if kind=="confirm":
             request,url,directory,name,threads=args
             if self.dialog and self.dialog.winfo_exists() and self.native_dialog(messagebox.askyesno,"继续已有下载","发现断点记录，确认来自同一个链接？",parent=self.dialog):
@@ -563,7 +590,6 @@ class App:
                 self.add_request=None
                 if self.add_button and self.add_button.winfo_exists():self.add_button.configure(state="normal")
     def _hide_pages(self):
-        self.task_page.grid_remove()
         if getattr(self,"home_page",None):self.home_page.grid_remove()
         if self.archive_page:self.archive_page.grid_remove()
         if self.hex_page:self.hex_page.grid_remove()
@@ -637,22 +663,29 @@ class App:
             grid.bind("<Configure>",lambda _:render())
             render()
         self.home_page.grid(row=0,column=0,sticky="nsew")
-        self.page="home";self.refresh()
+        self.page="home";self.refresh_navigation()
     def show_archive(self):
         self._hide_pages()
         if self.archive_page is None:self.archive_page=ArchivePage(self.workspace,self)
         self.archive_page.grid(row=0,column=0,sticky="nsew")
-        self.page="archive";self.refresh()
+        self.page="archive";self.refresh_navigation()
     def show_hex(self):
         self._hide_pages()
         if self.hex_page is None:self.hex_page=HexPage(self.workspace,self)
         self.hex_page.grid(row=0,column=0,sticky="nsew")
-        self.page="hex";self.refresh()
-    def switch(self,key):
-        self._hide_pages()
-        self.page="tasks";self.task_page.grid()
+        self.page="hex";self.refresh_navigation()
+    def refresh_navigation(self):
+        for key,button in (*self.favorite_buttons.items(),("home",self.home_nav),("logs",self.log_nav)):
+            active=self.page==key
+            button.configure(fg_color=SOFT if active else ("#F0F0F3","#39393E"),text_color=BLUE if active else TEXT)
+    def select_task_filter(self,key):
         self.filter=key;self.refresh()
     def refresh(self):
+        if not self.aria2_visible():return
+        engine_signature=(self.ready,self.version)
+        if engine_signature!=self.engine_signature:
+            self.engine_signature=engine_signature
+            self.engine_label.configure(text=("● aria2 "+self.version) if self.ready else "内核连接中",text_color=GREEN if self.ready else MUTED)
         counts={"all":len(self.tasks),"running":0,"paused":0,"complete":0,"error":0}
         speed=0
         for t in self.tasks:
@@ -660,24 +693,13 @@ class App:
             if k in counts:counts[k]+=1
             speed+=t.get("speed",0)
         names={"all":"全部任务","running":"下载中","paused":"已暂停","complete":"已完成","error":"需要处理"}
-        nav_signature=(self.page,self.filter,tuple(counts.items()))
+        nav_signature=(self.filter,tuple(counts.items()))
         if nav_signature!=self.nav_signature:
             self.nav_signature=nav_signature
-            fetch_active=self.page=="tasks"
-            for widget in self.fetch_context:
-                if fetch_active:
-                    if not widget.grid_info():widget.grid()
-                elif widget.grid_info():widget.grid_remove()
-            for key,button in self.favorite_buttons.items():
-                active=self.page==key
-                button.configure(fg_color=SOFT if active else ("#F0F0F3","#39393E"),text_color=BLUE if active else TEXT)
             for k,b in self.nav.items():
-                selected=self.page=="tasks" and k==self.filter
+                selected=k==self.filter
                 b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
-            self.home_nav.configure(fg_color=SOFT if self.page=="home" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="home" else TEXT)
-            self.log_nav.configure(fg_color=SOFT if self.page=="logs" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="logs" else TEXT)
             self.heading.configure(text=names[self.filter])
-        if self.page!="tasks":return
         summary=f"{counts['all']} 个任务  ·  {counts['running']} 个正在传输  ·  总速度 {human(speed,True)}"
         if self.summary.cget("text")!=summary:self.summary.configure(text=summary)
         visible=[]
@@ -699,8 +721,10 @@ class App:
         if not visible and not self.empty.grid_info():self.empty.grid(row=2,column=0,sticky="new",padx=(23,23),pady=(5,0))
         self.list._queue_visibility()
     def new_download(self):
+        if self.closing or not self.aria2_visible():return
         if self.dialog and self.dialog.winfo_exists():self.dialog.focus_force();return
-        d=ctk.CTkToplevel(self.root);self.dialog=d;d.title("新建下载");d.geometry("620x510");d.minsize(560,485);d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
+        if self.add_request is not None:return
+        d=ctk.CTkToplevel(self.aria2_window);self.dialog=d;d.title("新建下载");d.geometry("620x510");d.minsize(560,485);d.configure(fg_color=CARD);d.transient(self.aria2_window);d.grab_set()
         pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=28,pady=22);pad.grid_columnconfigure(0,weight=1);pad.grid_rowconfigure(2,weight=1)
         label(pad,"新建下载",23,TEXT,"bold",anchor="w").grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,12))
         label(pad,"下载链接（每行一个，也可用空格分隔）",12,MUTED,anchor="w").grid(row=1,column=0,sticky="w")
@@ -757,23 +781,23 @@ class App:
     def toggle(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         self.pending.add(t["id"]);self.refresh();self.worker.send("toggle",t["id"])
-    def open_folder(self,t):
+    def open_folder(self,t,parent=None):
         p=t["directory"]
         try:
             if sys.platform=="win32":os.startfile(p)
             else:subprocess.Popen(["open" if sys.platform=="darwin" else "xdg-open",p])
         except Exception as e:
             self.log.warning("打开目录失败：%s",e)
-            self.native_dialog(messagebox.showerror,"打开失败",str(e))
+            self.native_dialog(messagebox.showerror,"打开失败",str(e),parent=parent or self.root)
     def remove(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         def submit(delete):
             self.pending.add(t["id"]);self.worker.send("remove",t["id"],delete);self.refresh()
         if t["status"]=="complete":
-            if self.native_dialog(messagebox.askyesno,"移除记录","移除此任务记录？已完成的文件不会删除。",parent=self.root):submit(False)
+            if self.native_dialog(messagebox.askyesno,"移除记录","移除此任务记录？已完成的文件不会删除。",parent=self.aria2_window):submit(False)
             return
-        d=ctk.CTkToplevel(self.root);d.title("移除下载任务");d.geometry("530x255");d.resizable(False,False)
-        d.configure(fg_color=CARD);d.transient(self.root);d.grab_set()
+        d=ctk.CTkToplevel(self.aria2_window);d.title("移除下载任务");d.geometry("530x255");d.resizable(False,False)
+        d.configure(fg_color=CARD);d.transient(self.aria2_window);d.grab_set()
         pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=24,pady=20)
         label(pad,"移除下载任务",21,TEXT,"bold",anchor="w").pack(anchor="w")
         label(pad,t["name"],13,TEXT,anchor="w",wraplength=475,justify="left").pack(anchor="w",pady=(7,5))
@@ -787,12 +811,12 @@ class App:
         if self.page=="logs":return
         if self.log_page is None:self.log_page=LogPage(self.workspace,self)
         self._hide_pages();self.log_page.grid(row=0,column=0,sticky="nsew")
-        self.page="logs";self.log_page.activate();self.refresh()
+        self.page="logs";self.log_page.activate();self.refresh_navigation()
     def check_update(self):
         if self.checking:return
-        if not self.version:self.native_dialog(messagebox.showinfo,"内核","请等待内核启动。",parent=self.root);return
+        if not self.version:self.native_dialog(messagebox.showinfo,"内核","请等待内核启动。",parent=self.aria2_window);return
         self.checking=True;self.update_button.configure(state="disabled",text="正在检查…")
-        self.footer.configure(text="检查官方 aria2 版本中…")
+        self.set_aria2_status("检查官方 aria2 版本中…")
         self.log.info("Aria2：检查最新稳定版，当前 %s",self.version)
         def work():
             try:
@@ -809,10 +833,10 @@ class App:
         except queue.Empty:self.root.after(200,self.update_result);return
         self.checking=False;self.update_button.configure(state="normal",text="检查内核更新")
         if not ok:
-            self.footer.configure(text="更新检查未完成 · 内核下载功能不受影响")
+            self.set_aria2_status("更新检查未完成 · 内核下载功能不受影响")
             self.show_update_dialog("暂时无法检查更新",f"当前内核：{self.version}\n\n{result}",False);return
         version=result["version"];source=result["source"];confirmed=result["authoritative"]
-        self.footer.configure(text=f"官方发布版本：{version} · {source}")
+        self.set_aria2_status(f"官方发布版本：{version} · {source}")
         if needs_update(self.version,version):
             title="发现新版";msg=f"当前版本：{self.version}\n公布版本：{version}\n来源：{source}\n\n请使用包含新版内核的 Nexora 更新。"
         elif confirmed:
@@ -822,8 +846,9 @@ class App:
         self.show_update_dialog(title,msg,True)
     def show_update_dialog(self,title,msg,show_link):
         # Non-modal custom window: no native nested loop, no blocked heartbeat.
+        if not self.aria2_visible():return
         if self.update_dialog and self.update_dialog.winfo_exists():self.update_dialog.destroy()
-        d=ctk.CTkToplevel(self.root);self.update_dialog=d;d.title("aria2 内核更新");d.geometry("490x285");d.minsize(430,265);d.configure(fg_color=CARD);d.transient(self.root)
+        d=ctk.CTkToplevel(self.aria2_window);self.update_dialog=d;d.title("aria2 内核更新");d.geometry("490x285");d.minsize(430,265);d.configure(fg_color=CARD);d.transient(self.aria2_window)
         pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=24,pady=20)
         label(pad,title,21,TEXT,"bold",anchor="w").pack(anchor="w")
         label(pad,msg,13,MUTED,wraplength=430,justify="left",anchor="w").pack(anchor="w",pady=(10,10))
@@ -841,6 +866,7 @@ class App:
         # state persistence finish. Never detach into an uncontrolled orphan.
         self.log.info("关闭 Nexora，等待后台安全退出")
         try:
+            self.hide_aria2()
             for w in self.root.winfo_children():
                 if isinstance(w,ctk.CTkToplevel) and w.winfo_exists():w.withdraw()
             self.root.withdraw()
@@ -862,7 +888,7 @@ if __name__=="__main__":
         try:
             app=App(root,start_worker=False,store=store.name);root.deiconify();root.update()
             assert app.page=="home" and app.home_page.winfo_ismapped()
-            assert all(not w.winfo_ismapped() for w in app.fetch_context)
+            assert app.aria2_window is None
             assert app.log_nav.winfo_ismapped() and app.log_nav.cget("text")=="日志"
             assert app.home_nav.winfo_ismapped() and not any(button.winfo_ismapped() for button in app.favorite_buttons.values())
             context_event=root.event_info("<<ContextMenu>>")[0]
@@ -882,14 +908,21 @@ if __name__=="__main__":
                 root.update()
                 assert app.page=="archive" and load_state(app.favorites_file)==[] and not app.favorite_buttons["archive"].winfo_ismapped()
             report["tool_favorites"]=True
-            assert all(not w.winfo_ismapped() for w in app.fetch_context)
+            assert app.aria2_window is None
             assert app.log_nav.winfo_ismapped() and app.archive_page.url.cget("placeholder_text")=="输入地址"
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
             assert len(app.tool_cards)==3 and all(tile.winfo_ismapped() for tile in app.tool_cards.values())
             report["workspace_navigation"]=True;report["tool_icons"]=True
-            app.switch("all");root.update()
-            assert all(w.winfo_ismapped() for w in app.fetch_context)
-            report["contextual_sidebar"]=True
+            app.tool_cards["tasks"].invoke();root.update()
+            aria2=app.aria2_window
+            assert app.page=="home" and app.home_page.winfo_ismapped()
+            assert aria2.winfo_ismapped() and app.task_page.winfo_toplevel() is aria2
+            assert all(button.winfo_toplevel() is aria2 and button.winfo_ismapped() for button in app.nav.values())
+            assert app.engine_label.winfo_toplevel() is aria2 and app.update_button.winfo_toplevel() is aria2
+            app.toggle_favorite("tasks");app.favorite_buttons["tasks"].invoke();root.update()
+            assert app.aria2_window is aria2 and app.page=="home"
+            app.toggle_favorite("tasks")
+            report["independent_aria2_window"]=True
             def wait_for(predicate,message):
                 deadline=time.monotonic()+5
                 while time.monotonic()<deadline:
@@ -899,6 +932,8 @@ if __name__=="__main__":
                 raise AssertionError(message)
             wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Empty list still scrollable")
             report["empty_no_scrollbar"]=True
+            root.tk.call(aria2.protocol("WM_DELETE_WINDOW"));root.update()
+            assert aria2.state()=="withdrawn" and app.home_page.winfo_ismapped() and not app.closing
             with tempfile.TemporaryDirectory() as folder:
                 from types import SimpleNamespace
                 test_download_ready=threading.Event()
@@ -940,7 +975,7 @@ if __name__=="__main__":
                 second_bin.write_bytes(b"AZC"+shared+b"!")
                 app.show_hex();root.update();hex_page=app.hex_page
                 assert app.page=="hex" and hex_page.winfo_ismapped()
-                assert all(not w.winfo_ismapped() for w in app.fetch_context)
+                assert not app.aria2_visible()
                 assert hex_page.drop_enabled and hex_page.canvas.bind("<<Drop>>")
                 assert hex_page.drop(SimpleNamespace(data=root.tk.call("list",str(first_bin))))=="copy"
                 assert len(hex_page.files)==1
@@ -1096,7 +1131,7 @@ if __name__=="__main__":
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
                 report["pzb_directory_navigation"]=True
                 report["local_document_selection"]=True
-                app.switch("all")
+                app.show_aria2();app.select_task_filter("all")
                 t=new_task("https://example.invalid/sample.iso",folder,"sample.iso",16)
                 app.tasks=[t];app.refresh()
                 wait_for(lambda:bool(app.list.grid_info()) and not app.list.scrollbar_visible and not app.list._scrollbar.grid_info(),"Scrollbar visible for one task")
@@ -1116,11 +1151,13 @@ if __name__=="__main__":
                 app.tasks=[t];app.refresh()
                 wait_for(lambda:not app.list.scrollbar_visible and not app.list._scrollbar.grid_info(),"Scrollbar still visible after shrinking list")
                 report["shrinking_hides_scrollbar"]=True
-                app.switch("complete")
+                app.select_task_filter("complete")
                 wait_for(lambda:bool(app.empty.grid_info()) and not app.list.grid_info(),"Filtered empty list still scrollable")
                 report["filtered_empty_no_scrollbar"]=True
-                app.switch("all")
+                app.select_task_filter("all")
+                card=app.cards[t["id"]]
                 app.new_download();root.update()
+                assert app.dialog.master is aria2
                 app._link_input.insert("1.0","https://example.invalid/a.iso\nhttps://example.invalid/b.iso")
                 app._link_preview()
                 assert app.add_button.cget("text")=="下载 2 个文件"
@@ -1130,6 +1167,10 @@ if __name__=="__main__":
                 assert app.add_button.cget("text")=="开始下载"
                 assert app._filename_input.cget("state")=="normal"
                 app.dialog.destroy();report["batch_dialog"]=True
+                app.hide_aria2()
+                t.update(done=24)
+                app.refresh()
+                assert card.percent.cget("text")=="16.0%"
                 app.app_updates.downloaded=None
                 with patch("app_update.check_for_update",side_effect=OSError("测试网络异常 https://example.org/a?secret=abc")):
                     app.app_updates.start()
@@ -1143,15 +1184,18 @@ if __name__=="__main__":
                              "Pzb：解析完成","Pzb：已保存","Hex：对比完成"):
                     assert text in log_page.current,text
                 assert "secret=abc" not in log_page.current
-                assert not app.fetch_heading.winfo_ismapped()
+                assert not any(button.winfo_ismapped() for button in app.nav.values())
                 assert [w for w in root.winfo_children() if isinstance(w,ctk.CTkToplevel)]==before_windows
                 log_page.auto.set(False);log_page.select_source("卡顿诊断")
                 wait_for(lambda:log_page.displayed_source=="卡顿诊断" and "test diagnostic" in log_page.current,"Log source selection failed")
-                app.switch("all")
-                wait_for(lambda:app.task_page.winfo_ismapped() and not log_page.winfo_ismapped(),"Task page failed to return")
-                assert not log_page.active and log_page._job is None and t["id"] in app.cards
+                app.show_aria2()
+                wait_for(lambda:app.task_page.winfo_ismapped() and log_page.winfo_ismapped(),"Aria2 changed the main window's page")
+                assert app.aria2_window is aria2 and app.cards[t["id"]] is card
+                assert card.percent.cget("text")=="24.0%"
+                app.show_home()
+                assert not log_page.active and log_page._job is None
                 app.show_logs();assert app.log_page is log_page and not log_page.auto.get()
-                app.switch("all");report["integrated_log_page"]=True;report["log_refresh_suspends_when_hidden"]=True
+                app.show_home();report["integrated_log_page"]=True;report["log_refresh_suspends_when_hidden"]=True
                 def simulated_modal():
                     assert app.modal_depth==1
                     raise ValueError("simulated native dialog error")
@@ -1159,7 +1203,7 @@ if __name__=="__main__":
                 except ValueError:pass
                 assert app.modal_depth==0
                 app.show_update_dialog("版本检测结果","测试版本",True);root.update_idletasks()
-                assert app.update_dialog.winfo_exists() and app.update_dialog.grab_current() is None
+                assert app.update_dialog.master is aria2 and app.update_dialog.grab_current() is None
                 app.update_dialog.destroy();report["modal_watchdog_guard"]=True;report["nonblocking_update_result"]=True
                 class SlowShutdown:
                     def __init__(self):
@@ -1167,7 +1211,7 @@ if __name__=="__main__":
                     def stop(self):pass
                 app.worker=SlowShutdown()
                 started=time.monotonic();app.close();root.update_idletasks()
-                assert root.state()=="withdrawn" and time.monotonic()-started<1.0 and not app.worker.stopped.is_set()
+                assert root.state()==aria2.state()=="withdrawn" and time.monotonic()-started<1.0 and not app.worker.stopped.is_set()
                 report["instant_window_hide"]=True
             report.update(ok=True,pause_resume_controls=True,log_viewer=True)
         except Exception as e:
