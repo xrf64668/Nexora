@@ -452,7 +452,9 @@ class App:
         side=ctk.CTkFrame(r,fg_color=SIDE,corner_radius=0,width=204);side.grid(row=0,column=0,sticky="ns");side.grid_propagate(False)
         side.grid_columnconfigure(0,weight=1);side.grid_rowconfigure(12,weight=1)
         brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(22,14))
-        label(brand,"Nexora",22,TEXT,"bold").pack(anchor="w")
+        with Image.open(Path(__file__).resolve().parent/"assets"/"icon.png") as icon:
+            logo=ctk.CTkImage(light_image=icon.copy(),size=(44,44))
+        ctk.CTkLabel(brand,text="",image=logo,width=44,height=44).pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
         self.fetch_nav=btn(side,"Aria2",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
