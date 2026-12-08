@@ -5,7 +5,7 @@ import app_update
 from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
-from engine import data_dir, human, eta
+from engine import data_dir, human, eta, load_state, save_state
 from hexflow import HexPage
 from nexora_version import VERSION
 from tasks import new_task, parse_links
@@ -457,9 +457,24 @@ class App:
         ctk.CTkLabel(brand,text="",image=logo,width=44,height=44).pack(anchor="w")
         label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
-        self.fetch_nav=btn(side,"Aria2",lambda:self.switch("all"),width=160);self.fetch_nav.grid(row=2,column=0,padx=14,pady=3,sticky="ew")
-        self.archive_nav=btn(side,"Pzb",self.show_archive,width=160);self.archive_nav.grid(row=3,column=0,padx=14,pady=3,sticky="ew")
-        self.hex_nav=btn(side,"Hex",self.show_hex,width=160);self.hex_nav.grid(row=4,column=0,padx=14,pady=3,sticky="ew")
+        self.tools={
+            "tasks": ("Aria2","下载工具",lambda:self.switch("all")),
+            "archive": ("Pzb","文件工具",self.show_archive),
+            "hex": ("Hex","文件工具",self.show_hex),
+        }
+        self.favorites_file=self.store/"favorites.json"
+        saved_favorites=load_state(self.favorites_file)
+        self.favorites={key for key in self.tools if isinstance(saved_favorites,list) and key in saved_favorites}
+        favorite_group=ctk.CTkFrame(side,fg_color="transparent")
+        favorite_group.grid(row=2,column=0,sticky="ew")
+        label(favorite_group,"收藏夹",11,MUTED,"bold").pack(anchor="w",padx=20,pady=(10,5))
+        self.favorite_menu=tk.Menu(r,tearoff=False)
+        self.favorite_buttons={}
+        for key,(name,_,action) in self.tools.items():
+            button=btn(favorite_group,name,action,width=160)
+            self.bind_tool_menu(button,key)
+            self.favorite_buttons[key]=button
+        self.refresh_favorites()
         self.fetch_heading=label(side,"下载任务",11,MUTED,"bold");self.fetch_heading.grid(row=5,column=0,sticky="w",padx=20,pady=(12,5))
         self.nav={}
         for i,(key,name) in enumerate([("all","全部任务"),("running","下载中"),("paused","已暂停"),("complete","已完成"),("error","需要处理")]):
@@ -553,6 +568,32 @@ class App:
         if self.archive_page:self.archive_page.grid_remove()
         if self.hex_page:self.hex_page.grid_remove()
         if self.log_page:self.log_page.deactivate();self.log_page.grid_remove()
+    def bind_tool_menu(self, button, key):
+        callback=lambda event:self.show_tool_menu(event,key)
+        button.bind("<<ContextMenu>>",callback)
+        if self.root.tk.call("tk","windowingsystem")=="aqua":
+            button.bind("<Control-Button-1>",callback)
+    def show_tool_menu(self, event, key):
+        menu=self.favorite_menu
+        menu.delete(0,"end")
+        action="取消收藏" if key in self.favorites else "收藏"
+        menu.add_command(label=action,command=lambda:self.toggle_favorite(key))
+        try:self.native_dialog(menu.tk_popup,event.x_root,event.y_root)
+        finally:menu.grab_release()
+        return "break"
+    def toggle_favorite(self, key):
+        favorites=self.favorites^{key}
+        try:save_state(self.favorites_file,sorted(favorites))
+        except OSError as exc:
+            self.log.warning("保存收藏失败：%s",exc)
+            self.native_dialog(messagebox.showerror,"保存收藏失败",str(exc),parent=self.root)
+            return
+        self.favorites=favorites
+        self.refresh_favorites()
+    def refresh_favorites(self):
+        for button in self.favorite_buttons.values():button.pack_forget()
+        for key,button in self.favorite_buttons.items():
+            if key in self.favorites:button.pack(fill="x",padx=14,pady=3)
     def show_home(self):
         self._hide_pages()
         if not getattr(self,"home_page",None):
@@ -563,18 +604,15 @@ class App:
             controls=ctk.CTkSegmentedButton(p,values=["全部","下载工具","文件工具"],variable=category,command=lambda _:render())
             controls.grid(row=1,column=0,sticky="w",padx=26,pady=(0,22))
             grid=ctk.CTkFrame(p,fg_color="transparent");grid.grid(row=2,column=0,sticky="nsew",padx=20)
-            cards=[]
-            tools=[("Aria2","下载工具","fetch",lambda:self.switch("all")),("Pzb","文件工具","archive",self.show_archive),
-                   ("Hex","文件工具","hex",self.show_hex)]
-            self.tool_images=[]
-            for name,cat,kind,action in tools:
+            self.tool_cards={}
+            for key,(name,_,action) in self.tools.items():
                 image=Image.new("RGBA",(192,192),(0,0,0,0));d=ImageDraw.Draw(image)
-                if kind=="fetch":
+                if key=="tasks":
                     d.rounded_rectangle((4,4,188,188),radius=44,fill="#2679E8")
                     d.line((96,44,96,119),fill="white",width=16)
                     d.line([(64,91),(96,123),(128,91)],fill="white",width=16,joint="curve")
                     d.line([(45,133),(45,147),(147,147),(147,133)],fill="white",width=12,joint="curve")
-                elif kind=="archive":
+                elif key=="archive":
                     d.rounded_rectangle((4,4,188,188),radius=44,fill="#C78B36")
                     d.rounded_rectangle((47,46,145,150),radius=12,outline="white",width=9)
                     for y in range(55,120,15):
@@ -585,14 +623,15 @@ class App:
                     d.line([(72,61),(42,96),(72,131)],fill="white",width=10,joint="curve")
                     d.line([(120,61),(150,96),(120,131)],fill="white",width=10,joint="curve")
                     d.line((106,65,86,128),fill="#AFE3D6",width=9)
-                logo=ctk.CTkImage(light_image=image,dark_image=image,size=(76,76));self.tool_images.append(logo)
+                logo=ctk.CTkImage(light_image=image,size=(76,76))
                 tile=ctk.CTkButton(grid,text=name,image=logo,compound="top",command=action,
                     width=146,height=146,corner_radius=18,fg_color="transparent",hover_color=CARD,
                     text_color=TEXT,font=font(15,"bold"),border_spacing=12)
-                cards.append((tile,cat))
+                self.bind_tool_menu(tile,key)
+                self.tool_cards[key]=tile
             def render():
-                for tile,_ in cards:tile.grid_remove()
-                visible=[tile for tile,cat in cards if category.get() in ("全部",cat)]
+                for tile in self.tool_cards.values():tile.grid_remove()
+                visible=[tile for key,tile in self.tool_cards.items() if category.get() in ("全部",self.tools[key][1])]
                 columns=max(1,grid.winfo_width()//164)
                 for i,tile in enumerate(visible):tile.grid(row=i//columns,column=i%columns,padx=8,pady=8,sticky="nw")
             grid.bind("<Configure>",lambda _:render())
@@ -629,13 +668,13 @@ class App:
                 if fetch_active:
                     if not widget.grid_info():widget.grid()
                 elif widget.grid_info():widget.grid_remove()
-            self.fetch_nav.configure(fg_color=SOFT if fetch_active else ("#F0F0F3","#39393E"),text_color=BLUE if fetch_active else TEXT)
+            for key,button in self.favorite_buttons.items():
+                active=self.page==key
+                button.configure(fg_color=SOFT if active else ("#F0F0F3","#39393E"),text_color=BLUE if active else TEXT)
             for k,b in self.nav.items():
                 selected=self.page=="tasks" and k==self.filter
                 b.configure(text=f"{names[k]}  {counts[k]}",fg_color=SOFT if selected else "transparent",text_color=BLUE if selected else TEXT)
             self.home_nav.configure(fg_color=SOFT if self.page=="home" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="home" else TEXT)
-            self.archive_nav.configure(fg_color=SOFT if self.page=="archive" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="archive" else TEXT)
-            self.hex_nav.configure(fg_color=SOFT if self.page=="hex" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="hex" else TEXT)
             self.log_nav.configure(fg_color=SOFT if self.page=="logs" else ("#F0F0F3","#39393E"),text_color=BLUE if self.page=="logs" else TEXT)
             self.heading.configure(text=names[self.filter])
         if self.page!="tasks":return
@@ -817,6 +856,7 @@ if __name__=="__main__":
         sys.exit(app_install.run_installer(sys.argv[2]))
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
+        from unittest.mock import patch
         report={};root=ctk.CTk();root.withdraw()
         store=tempfile.TemporaryDirectory();app=None
         try:
@@ -824,12 +864,28 @@ if __name__=="__main__":
             assert app.page=="home" and app.home_page.winfo_ismapped()
             assert all(not w.winfo_ismapped() for w in app.fetch_context)
             assert app.log_nav.winfo_ismapped() and app.log_nav.cget("text")=="日志"
-            assert (app.fetch_nav.cget("text"),app.archive_nav.cget("text"))==("Aria2","Pzb")
-            app.show_archive();root.update();assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
+            assert app.home_nav.winfo_ismapped() and not any(button.winfo_ismapped() for button in app.favorite_buttons.values())
+            context_event=root.event_info("<<ContextMenu>>")[0]
+            with patch.object(app.favorite_menu,"tk_popup") as popup:
+                app.tool_cards["archive"]._image_label.event_generate(context_event,x=5,y=5)
+                popup.assert_called_once()
+                assert app.page=="home" and app.favorite_menu.entrycget(0,"label")=="收藏"
+                app.favorite_menu.invoke(0)
+                root.update()
+                assert load_state(app.favorites_file)==["archive"] and app.favorite_buttons["archive"].winfo_ismapped()
+                app.favorite_buttons["archive"].invoke()
+                root.update()
+                assert app.archive_page.winfo_ismapped() and not app.home_page.winfo_ismapped()
+                app.favorite_buttons["archive"]._text_label.event_generate(context_event,x=5,y=5)
+                assert popup.call_count==2 and app.favorite_menu.entrycget(0,"label")=="取消收藏"
+                app.favorite_menu.invoke(0)
+                root.update()
+                assert app.page=="archive" and load_state(app.favorites_file)==[] and not app.favorite_buttons["archive"].winfo_ismapped()
+            report["tool_favorites"]=True
             assert all(not w.winfo_ismapped() for w in app.fetch_context)
             assert app.log_nav.winfo_ismapped() and app.archive_page.url.cget("placeholder_text")=="输入地址"
             app.show_home();root.update();assert not app.archive_page.winfo_ismapped()
-            assert len(app.tool_images)==3
+            assert len(app.tool_cards)==3 and all(tile.winfo_ismapped() for tile in app.tool_cards.values())
             report["workspace_navigation"]=True;report["tool_icons"]=True
             app.switch("all");root.update()
             assert all(w.winfo_ismapped() for w in app.fetch_context)
@@ -845,7 +901,6 @@ if __name__=="__main__":
             report["empty_no_scrollbar"]=True
             with tempfile.TemporaryDirectory() as folder:
                 from types import SimpleNamespace
-                from unittest.mock import patch
                 test_download_ready=threading.Event()
                 test_update=app_update.AppRelease("9.0.1","Nexora-9.0.1-test.pkg",4,"0"*64)
                 staged_update=Path(folder)/test_update.filename

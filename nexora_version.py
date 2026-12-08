@@ -1,3 +1,3 @@
 """Version shared by the app, native installers, and GitHub Releases."""
 
-VERSION = "1.0.16"
+VERSION = "1.0.17"
