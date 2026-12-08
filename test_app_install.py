@@ -138,6 +138,7 @@ def verify_windows_installer(executable):
         cancel = threading.Event()
         parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         new_pid = None
+        plan = None
         try:
             plan = app_install.prepare_install(release, executable, root / "data" / "updates", cancel,
                                                executable=target)
@@ -171,8 +172,18 @@ def verify_windows_installer(executable):
             if new_pid is None:
                 subprocess.run(["taskkill", "/IM", target.name, "/T", "/F"], check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if target.exists():
-                app_install.replace_path(target, root / "closed.exe")
+            # The one-file bootloader can still hold the EXE after the GUI process exits.
+            binaries = (target, plan.runner) if plan is not None else (target,)
+            for binary in binaries:
+                deadline = time.monotonic() + 15
+                while True:
+                    try:
+                        binary.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.25)
 
 
 if __name__ == "__main__":
