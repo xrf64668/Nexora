@@ -455,8 +455,8 @@ class App:
         brand=ctk.CTkFrame(side,fg_color="transparent");brand.grid(row=0,column=0,sticky="ew",padx=18,pady=(22,14))
         with Image.open(Path(__file__).resolve().parent/"assets"/"icon.png") as icon:
             logo=ctk.CTkImage(light_image=icon.copy(),size=(44,44))
-        ctk.CTkLabel(brand,text="",image=logo,width=44,height=44).pack(anchor="w")
-        label(brand,"Many tools. One workspace.",11,MUTED).pack(anchor="w")
+        ctk.CTkLabel(brand,text="",image=logo,width=44,height=44).pack()
+        label(brand,"Many tools. One workspace.",11,MUTED).pack()
         self.home_nav=btn(side,"工具首页",self.show_home,width=160);self.home_nav.grid(row=1,column=0,padx=14,pady=3,sticky="ew")
         self.tools={
             "tasks": ("Aria2","下载工具",self.show_aria2),
