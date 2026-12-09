@@ -35,7 +35,8 @@ class RuntimeTests(unittest.TestCase):
                 self.wait(lambda:rt.engine.entered.is_set())
                 start=time.monotonic();rt.send("toggle",id);self.assertLess(time.monotonic()-start,.05)
                 rt.engine.block.set()
-                self.wait(lambda:rt.controller.tasks[0]["status"]=="paused")
+                self.wait(lambda:not rt.events.empty() and rt.events.get_nowait()==("done",(id,)))
+                self.assertEqual(rt.controller.tasks[0]["status"],"paused")
                 self.assertEqual(load_state(Path(d)/"tasks.json")["tasks"][0]["intent"],"pause")
             finally:
                 rt.stop();self.assertTrue(rt.stopped.wait(5))

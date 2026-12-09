@@ -19,7 +19,6 @@ class ClearableEntry(ctk.CTkEntry):
         super().__init__(master, textvariable=textvariable, **kwargs)
         self.on_clear = on_clear
         self.clear_button = _clear_button(self, self.clear)
-        self.clear_button.grid(row=0, column=1, sticky="e", padx=(0, 5))
         self._value = textvariable
         if self._value is None:
             # Observe the native text, including edits from the system clipboard.
@@ -39,9 +38,9 @@ class ClearableEntry(ctk.CTkEntry):
 
     def _update_clear_button(self, *_):
         if self._value.get() and not self._placeholder_text_active and self.cget("state") == "normal":
-            self.clear_button.grid()
+            self.clear_button.grid(row=0, column=1, sticky="e", padx=(0, 5))
         else:
-            self.clear_button.grid_remove()
+            self.clear_button.grid_forget()
 
     def configure(self, require_redraw=False, **kwargs):
         super().configure(require_redraw=require_redraw, **kwargs)
@@ -66,18 +65,18 @@ class ClearableTextbox(ctk.CTkTextbox):
         super().__init__(master, **kwargs)
         self.on_change = on_change
         self.clear_button = _clear_button(self, self.clear)
-        self.clear_button.grid(row=0, column=1, sticky="ne", padx=(0, 5), pady=(5, 0))
-        self.clear_button.grid_remove()
         self._canvas.grid_configure(columnspan=3)
         self.bind("<<Modified>>", self._text_changed)
 
     def _create_grid_for_text_and_scrollbars(self, *args, **kwargs):
         super()._create_grid_for_text_and_scrollbars(*args, **kwargs)
         # Keep the vertical scrollbar to the right of the clear button.
+        border_inset = self._border_width + self._border_spacing
+        inset = max(self._corner_radius, border_inset)
         self.grid_columnconfigure(1, minsize=0)
-        self.grid_columnconfigure(2, minsize=self._apply_widget_scaling(self._corner_radius))
+        self.grid_columnconfigure(2, minsize=self._apply_widget_scaling(inset))
         if self._y_scrollbar.grid_info():
-            self._y_scrollbar.grid_configure(column=2)
+            self._y_scrollbar.grid(row=0, column=2, sticky="nsw", padx=(3, border_inset), pady=(inset, 0))
 
     def _update_font(self):
         super()._update_font()
@@ -88,9 +87,9 @@ class ClearableTextbox(ctk.CTkTextbox):
             return
         self._textbox.edit_modified(False)
         if self.get("1.0", "end-1c"):
-            self.clear_button.grid()
+            self.clear_button.grid(row=0, column=1, sticky="ne", padx=(0, 5), pady=(5, 0))
         else:
-            self.clear_button.grid_remove()
+            self.clear_button.grid_forget()
         if self.on_change is not None:
             self.on_change()
 

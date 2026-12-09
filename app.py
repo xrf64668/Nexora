@@ -1358,6 +1358,17 @@ if __name__=="__main__":
                 assert name.cget("state")=="normal" and name.clear_button.grid_info()
                 name.clear_button.invoke()
                 assert not name.get() and not name.clear_button.grid_info()
+                links.insert("1.0","\n".join(f"https://example.invalid/{i}.iso" for i in range(40)))
+                wait_for(links._y_scrollbar.winfo_ismapped,"Multiline link scrollbar did not appear")
+                try:
+                    ctk.set_widget_scaling(1.25)
+                    root.update()
+                    assert_inset(links,links._textbox)
+                    assert links.clear_button.winfo_x()+links.clear_button.winfo_width()<=links._y_scrollbar.winfo_x()
+                    assert not name.clear_button.winfo_ismapped()
+                finally:
+                    ctk.set_widget_scaling(1)
+                    root.update()
                 report["inset_text_clear_controls"]=True
                 app.dialog.destroy();report["batch_dialog"]=True
                 app.show_home()
