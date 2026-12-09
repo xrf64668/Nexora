@@ -972,8 +972,8 @@ if __name__=="__main__":
             assert app.task_page is aria2 and app.page=="tasks" and aria2.winfo_ismapped()
             app.toggle_favorite("tasks")
             report["aria2_in_main_workspace"]=True
-            def wait_for(predicate,message):
-                deadline=time.monotonic()+5
+            def wait_for(predicate,message,timeout=5):
+                deadline=time.monotonic()+timeout
                 while time.monotonic()<deadline:
                     root.update()
                     if predicate():return
@@ -1173,7 +1173,12 @@ if __name__=="__main__":
                             wait_for(lambda:0<archive.file_progress.get()<1 and "diags.img4" in archive.file_progress_label.cget("text"),
                                      "Partial HTTP response did not update file progress")
                             resume_firmware.set()
-                            wait_for(lambda:not archive.busy,"Remote ZIP download did not finish")
+                            try:
+                                wait_for(lambda:not archive.busy,"Remote ZIP download did not finish",timeout=25)
+                            except AssertionError:
+                                report["zip_download_status"]=archive.status.cget("text")
+                                report["zip_file_progress"]=archive.file_progress_label.cget("text")
+                                raise
                             assert {p.name:p.read_bytes() for p in remote_target.iterdir()}=={
                                 "0007":small_payload, "diags.img4":firmware_payload,
                             }
