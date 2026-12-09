@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 import customtkinter as ctk
 from archive_reader import list_archive, list_remote_archive, filter_entries, filter_directory
+from clearable_input import ClearableEntry
 from engine import human
 from pzb_release import check_latest
 from local_documents import extract_documents, selected_documents
@@ -41,27 +42,23 @@ class ArchivePage(ctk.CTkFrame):
         self.upstream_button.pack(side="right")
         source=ctk.CTkFrame(self,fg_color="transparent")
         source.grid(row=2,column=0,sticky="ew",padx=26,pady=4);source.grid_columnconfigure(0,weight=1)
-        self.url=ctk.CTkEntry(source,placeholder_text="输入地址")
+        self.url=ClearableEntry(source,placeholder_text="输入地址")
         self.url.grid(row=0,column=0,sticky="ew",padx=(0,4))
-        self.clear_url_button=ctk.CTkButton(source,text="×",width=30,command=self.clear_url,
-                                           fg_color=("#E7EAF0","#35353D"),text_color=("#24262C","#F5F5F7"),
-                                           hover_color=("#D7DCE5","#474751"))
-        self.clear_url_button.grid(row=0,column=1,padx=(0,4))
         self.remote_button=ctk.CTkButton(source,text="解析",width=74,command=lambda:self.start(self.url.get().strip(),True))
-        self.remote_button.grid(row=0,column=2,padx=4)
+        self.remote_button.grid(row=0,column=1,padx=4)
         self.local_button=ctk.CTkButton(source,text="本地压缩包",width=90,command=self.open_local)
-        self.local_button.grid(row=0,column=3)
-        ctk.CTkButton(source,text="连接设置",width=86,command=self.connection_settings).grid(row=0,column=4,padx=(8,0))
+        self.local_button.grid(row=0,column=2)
+        ctk.CTkButton(source,text="连接设置",width=86,command=self.connection_settings).grid(row=0,column=3,padx=(8,0))
         search=ctk.CTkFrame(self,fg_color="transparent")
         search.grid(row=3,column=0,sticky="ew",padx=26,pady=(12,8));search.grid_columnconfigure(0,weight=1)
-        self.term=ctk.CTkEntry(search,placeholder_text="搜索文件名称或完整路径")
+        self.term=ClearableEntry(search,placeholder_text="搜索文件名称或完整路径",on_clear=self.schedule_render)
         self.term.grid(row=0,column=0,sticky="ew");self.term.bind("<KeyRelease>",lambda _:self.schedule_render())
         self.regex=ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(search,text="正则",variable=self.regex,command=self.schedule_render,width=72).grid(row=0,column=1,padx=(12,0))
         path_row=ctk.CTkFrame(self,fg_color="transparent")
         path_row.grid(row=4,column=0,sticky="ew",padx=26,pady=(4,8));path_row.grid_columnconfigure(1,weight=1)
         ctk.CTkButton(path_row,text="上一级",width=70,command=self.parent_directory).grid(row=0,column=0,padx=(0,8))
-        self.path_entry=ctk.CTkEntry(path_row,placeholder_text="目录路径（留空为根目录）")
+        self.path_entry=ClearableEntry(path_row,placeholder_text="目录路径（留空为根目录）",on_clear=self.schedule_render)
         self.path_entry.grid(row=0,column=1,sticky="ew");self.path_entry.bind("<Return>",lambda _:self.render())
         ctk.CTkButton(path_row,text="浏览",width=68,command=self.render).grid(row=0,column=2,padx=6)
         self.recursive=ctk.BooleanVar(value=True)
@@ -113,8 +110,8 @@ class ArchivePage(ctk.CTkFrame):
         d=ctk.CTkToplevel(self.app.root);self.connection_dialog=d;d.title("Pzb · 连接设置");d.geometry("475x325");d.transient(self.app.root)
         content=ctk.CTkFrame(d,fg_color="transparent");content.pack(fill="both",expand=True,padx=22,pady=16)
         ctk.CTkLabel(content,text="HTTPS 身份认证",font=ctk.CTkFont(size=18,weight="bold")).pack(anchor="w",pady=(0,10))
-        user=ctk.CTkEntry(content,placeholder_text="用户名（可选）");user.pack(fill="x",pady=4)
-        password=ctk.CTkEntry(content,placeholder_text="密码",show="•");password.pack(fill="x",pady=4)
+        user=ClearableEntry(content,placeholder_text="用户名（可选）");user.pack(fill="x",pady=4)
+        password=ClearableEntry(content,placeholder_text="密码",show="•");password.pack(fill="x",pady=4)
         if self.credentials:user.insert(0,self.credentials[0]);password.insert(0,self.credentials[1])
         ca=[self.ca_file]
         ca_label=ctk.CTkLabel(content,text=Path(ca[0]).name if ca[0] else "使用系统信任链",anchor="w")
@@ -188,9 +185,6 @@ class ArchivePage(ctk.CTkFrame):
         return []
     def table_columns(self):
         return ("path","size") if self.tar_mode else ARCHIVE_COLUMNS
-    def clear_url(self):
-        self.url.delete(0,"end")
-        self.url.focus_set()
     def reset_results(self, *, tar_mode=False):
         if self.job:
             self.after_cancel(self.job)

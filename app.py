@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox
 from pathlib import Path
 from PIL import Image, ImageDraw
 from calculator_page import CalculatorPage
+from clearable_input import ClearableEntry, ClearableTextbox
 from engine import data_dir, human, eta, load_state, save_state
 from hexflow import HexPage
 from nexora_version import VERSION
@@ -745,22 +746,23 @@ class App:
         pad=ctk.CTkFrame(d,fg_color="transparent");pad.pack(fill="both",expand=True,padx=28,pady=22);pad.grid_columnconfigure(0,weight=1);pad.grid_rowconfigure(2,weight=1)
         label(pad,"新建下载",23,TEXT,"bold",anchor="w").grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,12))
         label(pad,"下载链接（每行一个，也可用空格分隔）",12,MUTED,anchor="w").grid(row=1,column=0,sticky="w")
-        u=ctk.CTkTextbox(pad,height=120,corner_radius=10,border_width=1,border_color=BORDER,fg_color=BG,wrap="none",font=font(13))
+        u=ClearableTextbox(pad,height=120,corner_radius=10,border_width=1,border_color=BORDER,fg_color=BG,wrap="none",font=font(13),on_change=lambda:update_preview())
         u.grid(row=2,column=0,columnspan=2,sticky="nsew",pady=(5,5))
         linkbar=ctk.CTkFrame(pad,fg_color="transparent");linkbar.grid(row=3,column=0,columnspan=2,sticky="ew",pady=(0,12))
         count=label(linkbar,"支持最多 100 个链接",12,MUTED,anchor="w");count.pack(side="left")
         def paste():
-            try:u.delete("1.0","end");u.insert("1.0",self.root.clipboard_get().strip());update_preview()
+            try:links=self.root.clipboard_get().strip()
             except tk.TclError:pass
+            else:u.delete("1.0","end");u.insert("1.0",links)
         btn(linkbar,"粘贴链接",paste,width=90).pack(side="right")
         label(pad,"保存目录",12,MUTED,anchor="w").grid(row=4,column=0,sticky="w")
-        f=ctk.CTkEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=5,column=0,sticky="ew",pady=(3,10))
+        f=ClearableEntry(pad,height=38,corner_radius=9,border_width=1,border_color=BORDER);f.insert(0,self.directory);f.grid(row=5,column=0,sticky="ew",pady=(3,10))
         def choose():
-            p=self.native_dialog(filedialog.askdirectory,parent=d,initialdir=f.get())
+            p=self.native_dialog(filedialog.askdirectory,parent=d,initialdir=f.get() or self.directory)
             if p:f.delete(0,"end");f.insert(0,p)
         btn(pad,"选择",choose,width=70).grid(row=5,column=1,padx=(8,0),pady=(3,10))
         label(pad,"文件名（单链接可自定义）",12,MUTED,anchor="w").grid(row=6,column=0,sticky="w")
-        n=ctk.CTkEntry(pad,height=36,corner_radius=9,border_width=1,border_color=BORDER,placeholder_text="自动识别");n.grid(row=7,column=0,columnspan=2,sticky="ew",pady=(3,12))
+        n=ClearableEntry(pad,height=36,corner_radius=9,border_width=1,border_color=BORDER,placeholder_text="自动识别");n.grid(row=7,column=0,columnspan=2,sticky="ew",pady=(3,12))
         row=ctk.CTkFrame(pad,fg_color="transparent");row.grid(row=8,column=0,columnspan=2,sticky="ew")
         label(row,"连接数",13).pack(side="left")
         threads=ctk.CTkOptionMenu(row,values=["1","2","4","8","16"],width=70,fg_color=SOFT,button_color=BLUE,text_color=TEXT);threads.set(str(self.threads));threads.pack(side="left",padx=8)
@@ -784,17 +786,19 @@ class App:
             try:links,duplicates,invalid=parse_links(raw)
             except ValueError as e:self.native_dialog(messagebox.showerror,"无法添加",str(e),parent=d);return
             if not links:return
+            directory=f.get()
+            if not directory.strip():
+                self.native_dialog(messagebox.showwarning,"缺少保存目录","请选择保存目录。",parent=d)
+                f.focus_set();return
             self.add_request=uuid.uuid4().hex;self.add_button.configure(state="disabled")
             if len(links)==1 and not duplicates and not invalid:
-                self.worker.send("add",self.add_request,links[0],f.get(),n.get(),threads.get(),False)
-            else:self.worker.send("batch_add",self.add_request,raw,f.get(),threads.get())
+                self.worker.send("add",self.add_request,links[0],directory,n.get(),threads.get(),False)
+            else:self.worker.send("batch_add",self.add_request,raw,directory,threads.get())
         self.add_button=btn(row,"开始下载",submit,True,width=142);self.add_button.pack(side="right")
-        u.bind("<KeyRelease>",update_preview,add="+")
         u.bind("<Control-Return>",lambda e:(submit(),"break")[1],add="+")
         if sys.platform=="darwin":u.bind("<Command-Return>",lambda e:(submit(),"break")[1],add="+")
         update_preview();u.focus_set()
-        # Test access to the actual multi-link input and preview.
-        self._link_input=u;self._link_preview=update_preview;self._filename_input=n
+        self._link_input=u;self._directory_input=f;self._filename_input=n
     def toggle(self,t):
         if not self.worker or t["id"] in self.pending or self.closing:return
         self.pending.add(t["id"]);self.refresh();self.worker.send("toggle",t["id"])
@@ -905,6 +909,13 @@ if __name__=="__main__":
         store=tempfile.TemporaryDirectory();app=None
         try:
             app=App(root,start_worker=False,store=store.name);root.deiconify();root.update()
+            def assert_inset(field, editor):
+                root.update_idletasks()
+                button=field.clear_button
+                assert button.winfo_ismapped()
+                assert editor.winfo_x()+editor.winfo_width()<=button.winfo_x()
+                assert button.winfo_x()+button.winfo_width()<field.winfo_width()
+                assert button.winfo_y()+button.winfo_height()<field.winfo_height()
             assert app.page=="home" and app.home_page.winfo_ismapped()
             assert app.task_page is None
             assert app.log_nav.winfo_ismapped() and app.log_nav.cget("text")=="日志"
@@ -951,6 +962,14 @@ if __name__=="__main__":
             calculator.keys["1"].invoke()
             calculator.keys["="].invoke()
             assert calculator.values["HEX"].get()=="2" and calculator.values["BIN"].get()=="10"
+            decimal=calculator.entries["DEC"]
+            assert_inset(decimal,decimal._entry)
+            decimal.clear_button.invoke()
+            assert decimal.get()=="" and not decimal.clear_button.grid_info()
+            assert calculator.values["HEX"].get()=="2"
+            decimal.insert(0,"3")
+            assert calculator.values["HEX"].get()=="3" and decimal.clear_button.grid_info()
+            decimal.delete(0,"end");decimal.insert(0,"2")
             with patch.object(calculator,"clipboard_clear"), patch.object(calculator,"clipboard_append") as copy:
                 calculator.copy("BIN")
                 copy.assert_called_once_with("10")
@@ -1059,7 +1078,9 @@ if __name__=="__main__":
                 hex_page.select_at(SimpleNamespace(x=hex_page.pane_width+hex_page.hex_x+hex_page.cell*column,
                                                    y=hex_page.header_height+hex_page.row_height*(row-hex_page.top_row)+4))
                 assert hex_page.cursor==31 and hex_page.side==1 and "字节 E6" in hex_page.inspector_heading.cget("text")
-                hex_page.query.delete(0,"end")
+                assert_inset(hex_page.query,hex_page.query._entry)
+                hex_page.query.clear_button.invoke()
+                assert not hex_page.query.get() and not hex_page.query.clear_button.grid_info()
                 hex_page.view_mode.set("Hex",from_button_callback=True)
                 assert any(hex_page.canvas.itemcget(item,"text")=="ASCII" for item in hex_page.canvas.find_all()
                            if hex_page.canvas.type(item)=="text")
@@ -1068,6 +1089,8 @@ if __name__=="__main__":
                 wait_for(lambda:hex_page.cursor==0,"Could not find Hex pattern")
                 hex_page.offset.insert(0,"0x10");hex_page.goto_offset()
                 assert hex_page.cursor==16
+                hex_page.offset.clear_button.invoke()
+                assert not hex_page.offset.get() and hex_page.cursor==16
                 assert "00000000" in [hex_page.canvas.itemcget(i,"text") for i in hex_page.canvas.find_all()
                                       if hex_page.canvas.type(i)=="text"]
                 report["hex_drag_and_bindiff"]=True
@@ -1237,9 +1260,20 @@ if __name__=="__main__":
                 assert archive.local_source==str(local_tar) and archive.remote_source is None
                 report["local_and_remote_tar"]=True
                 next_url="https://example.invalid/another.tar.gz"
+                assert not archive.url.clear_button.grid_info()
                 archive.url.insert(0,next_url)
-                archive.clear_url_button.invoke()
+                assert_inset(archive.url,archive.url._entry)
+                archive.url.clear_button.invoke()
                 assert archive.url.get()=="" and archive.local_source==str(local_tar) and archive.rows
+                assert not archive.url.clear_button.grid_info()
+                archive.term.insert(0,"second.txt");archive.render()
+                assert set(archive.tree_items)=={"second.txt"}
+                archive.term.clear_button.invoke()
+                wait_for(lambda:len(archive.tree_items)==3,"Clearing the search did not restore the preview")
+                archive.set_directory("Docs")
+                assert set(archive.tree_items)=={"Docs/a.bin"}
+                archive.path_entry.clear_button.invoke()
+                wait_for(lambda:len(archive.tree_items)==3,"Clearing the path did not return to the root")
                 archive.url.insert(0,next_url)
                 archive.set_directory("Docs")
                 archive.clear_preview_button.invoke()
@@ -1302,14 +1336,29 @@ if __name__=="__main__":
                 card=app.cards[t["id"]]
                 app.new_download();root.update()
                 assert app.dialog.master is root
+                links=app._link_input
+                name=app._filename_input
+                directory=app._directory_input
+                assert_inset(directory,directory._entry)
+                saved_directory=directory.get()
+                directory.clear_button.invoke()
+                assert not directory.get() and not directory.clear_button.grid_info()
+                directory.insert(0,saved_directory)
+                name.insert(0,"sample.iso")
+                assert_inset(name,name._entry)
                 app._link_input.insert("1.0","https://example.invalid/a.iso\nhttps://example.invalid/b.iso")
-                app._link_preview()
+                root.update()
+                assert_inset(links,links._textbox)
                 assert app.add_button.cget("text")=="下载 2 个文件"
-                assert app._filename_input.cget("state")=="disabled"
-                app._link_input.delete("1.0","end");app._link_input.insert("1.0","https://example.invalid/a.iso")
-                app._link_preview()
+                assert name.cget("state")=="disabled" and not name.clear_button.grid_info()
+                links.clear_button.invoke();root.update()
+                assert not links.get("1.0","end-1c") and not links.clear_button.grid_info()
+                assert app.add_button.cget("state")=="disabled"
                 assert app.add_button.cget("text")=="开始下载"
-                assert app._filename_input.cget("state")=="normal"
+                assert name.cget("state")=="normal" and name.clear_button.grid_info()
+                name.clear_button.invoke()
+                assert not name.get() and not name.clear_button.grid_info()
+                report["inset_text_clear_controls"]=True
                 app.dialog.destroy();report["batch_dialog"]=True
                 app.show_home()
                 t.update(done=24)

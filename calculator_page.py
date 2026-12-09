@@ -5,6 +5,7 @@ import tkinter as tk
 
 import customtkinter as ctk
 
+from clearable_input import ClearableEntry
 from programmer import BASES, DIGITS, OPERATIONS, WIDTHS, ProgrammerCalculator, parse_value
 
 
@@ -122,9 +123,9 @@ class CalculatorPage(ctk.CTkFrame):
             ctk.CTkLabel(caption, text=mode, height=14, font=ctk.CTkFont(family=self.mono, size=11, weight="bold")).pack(anchor="w")
             ctk.CTkLabel(caption, text=name, height=14, text_color=MUTED, font=ctk.CTkFont(size=10)).pack(anchor="w")
             value = tk.StringVar(self)
-            field = ctk.CTkEntry(panel, textvariable=value, width=1, height=31, fg_color=KEY,
-                                 border_color=BORDER, border_width=1, text_color=TEXT,
-                                 font=ctk.CTkFont(family=self.mono, size=13))
+            field = ClearableEntry(panel, textvariable=value, width=1, height=31, fg_color=KEY,
+                                   border_color=BORDER, border_width=1, text_color=TEXT,
+                                   font=ctk.CTkFont(family=self.mono, size=13))
             field.grid(row=row, column=1, sticky="ew", pady=3)
             self.values[mode] = value
             self.entries[mode] = field

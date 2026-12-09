@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import filedialog, font, ttk
 
 import customtkinter as ctk
+from clearable_input import ClearableEntry
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from binary_tools import BinaryFile, count_differences, find_bytes, find_difference, inspect_bytes, utf8_cells
@@ -63,7 +64,7 @@ class HexPage(ctk.CTkFrame):
         tools = ctk.CTkFrame(self, fg_color="transparent")
         tools.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 7))
         tools.grid_columnconfigure(3, weight=1)
-        self.offset = ctk.CTkEntry(tools, width=108, placeholder_text="偏移 (Hex)")
+        self.offset = ClearableEntry(tools, width=108, placeholder_text="偏移 (Hex)")
         self.offset.grid(row=0, column=0, sticky="ew", padx=(0, 5))
         self.offset.bind("<Return>", lambda _: self.goto_offset())
         ctk.CTkButton(tools, text="跳转", width=52, command=self.goto_offset,
@@ -71,7 +72,7 @@ class HexPage(ctk.CTkFrame):
         self.view_mode = ctk.CTkSegmentedButton(tools, values=["Hex", "文本"], command=self.change_view)
         self.view_mode.set("Hex")
         self.view_mode.grid(row=0, column=2, padx=(0, 5))
-        self.query = ctk.CTkEntry(tools, width=90, placeholder_text="搜索 Hex，如 4D 5A")
+        self.query = ClearableEntry(tools, width=90, placeholder_text="搜索 Hex，如 4D 5A")
         self.query.grid(row=0, column=3, sticky="ew", padx=(0, 5))
         self.query.bind("<Return>", lambda _: self.search(False))
         for column, title, backwards in ((4, "上一个", True), (5, "下一个", False)):
