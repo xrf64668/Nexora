@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from archive_reader import RangeReader
-from local_documents import safe_file_parts, safe_parent
+from local_documents import open_unique_output, safe_file_parts
 
 
 @dataclass(frozen=True)
 class FileDownloadProgress:
-    """Network bytes received for one ZIP member, before decompression."""
+    """Bytes received for a ZIP download or written for a TAR extraction."""
 
     name: str
     downloaded: int
@@ -67,18 +67,7 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                 mode = stat.S_IFMT(info.external_attr >> 16)
                 if not parts or info.is_dir() or mode not in (0, stat.S_IFREG) or info.flag_bits & 1:
                     raise ValueError("仅支持普通、未加密且路径安全的文件")
-                parent = safe_parent(destination, parts[:-1]) if preserve else destination
-                base = Path(parts[-1])
-                candidate = parent / base
-                number = 1
-                while True:
-                    try:
-                        out = candidate.open("xb")
-                        output = candidate
-                        break
-                    except FileExistsError:
-                        candidate = parent / f"{base.stem} ({number}){base.suffix}"
-                        number += 1
+                output, out = open_unique_output(destination, parts, preserve)
                 reader.block_size = 0
                 try:
                     with out, archive.open(info) as source:
@@ -121,7 +110,7 @@ def download_remote_files(url, selected, directory, progress, cancel, preserve=F
                     reader.read_progress = None
                 if cancel.is_set():
                     raise InterruptedError("已取消")
-                succeeded.append(str(candidate))
+                succeeded.append(str(output))
             except Exception as exc:
                 if output is not None:
                     try:

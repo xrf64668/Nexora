@@ -41,6 +41,18 @@ def safe_parent(root,parts):
         parent=candidate
     return parent
 
+def open_unique_output(destination, parts, preserve):
+    parent = safe_parent(destination, parts[:-1]) if preserve else destination
+    base = Path(parts[-1])
+    candidate = parent / base
+    number = 1
+    while True:
+        try:
+            return candidate, candidate.open("xb")
+        except FileExistsError:
+            candidate = parent / f"{base.stem} ({number}){base.suffix}"
+            number += 1
+
 def extract_documents(archive_path, selected, directory, progress, cancel, preserve=False):
     """Extract ordinary files from a local ZIP, never overwrite existing data."""
     path=Path(archive_path)
@@ -61,15 +73,7 @@ def extract_documents(archive_path, selected, directory, progress, cancel, prese
                     raise ValueError("仅支持普通本地文档、图片与媒体文件")
                 if info.file_size>MAX_FILE or total+info.file_size>MAX_BATCH:
                     raise ValueError("超出文件或本批大小限制")
-                parent=safe_parent(destination,parts[:-1]) if preserve else destination
-                stem,suffix=Path(base).stem,Path(base).suffix
-                candidate=parent/base
-                i=1
-                while True:
-                    try:
-                        out=candidate.open("xb");output=candidate;break
-                    except FileExistsError:
-                        candidate=parent/f"{stem} ({i}){suffix}";i+=1
+                output,out=open_unique_output(destination,parts,preserve)
                 total+=info.file_size
                 count=0
                 with out,archive.open(info) as source:
@@ -81,7 +85,7 @@ def extract_documents(archive_path, selected, directory, progress, cancel, prese
                         if count>info.file_size:raise ValueError("文件大小不一致")
                         out.write(chunk)
                     if count!=info.file_size:raise ValueError("文件大小不一致")
-                succeeded.append(str(candidate));output=None
+                succeeded.append(str(output));output=None
             except Exception as exc:
                 if output is not None:
                     try:output.unlink()

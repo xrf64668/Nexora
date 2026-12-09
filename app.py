@@ -1102,9 +1102,24 @@ if __name__=="__main__":
                 firmware_requested=threading.Event()
                 send_firmware_part=threading.Event()
                 resume_firmware=threading.Event()
+                import tarfile
+                tar_data=io.BytesIO()
+                with tarfile.open(fileobj=tar_data,mode="w:gz") as tar:
+                    for name,content in (("./Docs/a.bin",b"binary"),("./second.txt",b"text")):
+                        member=tarfile.TarInfo(name);member.size=len(content)
+                        tar.addfile(member,io.BytesIO(content))
+                tar_payload=tar_data.getvalue()
+                tar_ranges=[]
                 class RangeHandler(BaseHTTPRequestHandler):
                     def log_message(self,*args):pass
                     def do_GET(self):
+                        if self.path=="/sample.tar.gz?fixture=1":
+                            tar_ranges.append(self.headers.get("Range"))
+                            self.send_response(200)
+                            self.send_header("Content-Length",str(len(tar_payload)))
+                            self.end_headers()
+                            self.wfile.write(tar_payload)
+                            return
                         try:
                             start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
                             if not 0<=start<=end<len(payload):raise ValueError()
@@ -1171,10 +1186,35 @@ if __name__=="__main__":
                             send_firmware_part.set()
                             resume_firmware.set()
                             app.native_dialog=original_dialog
+                        archive.start(f"http://127.0.0.1:{server.server_port}/sample.tar.gz?fixture=1",True)
+                        wait_for(lambda:not archive.busy and archive.tar_cache is not None,"Remote TAR listing failed")
+                        assert tar_ranges==[None]
+                        assert [row[0] for row in archive.rows]==["Docs/","Docs/a.bin","second.txt"]
+                        assert archive.tree.cget("displaycolumns")==("path","size")
                     finally:server.shutdown();server_thread.join()
                 report["remote_pzb_get_saved"]=True
                 report["remote_per_file_progress"]=True
                 report["pzb_size_units"]=True
+                archive.tree.selection_set(archive.tree_items["Docs/"][0],archive.tree_items["second.txt"][0])
+                root.update()
+                assert archive.extract_button.cget("text")=="提取所选" and archive.extract_button.cget("state")=="normal"
+                archive.preserve_checkbox.select()
+                tar_target=Path(folder)/"tar-output";tar_target.mkdir()
+                try:
+                    app.native_dialog=lambda function,*args,**kwargs: str(tar_target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
+                    archive.extract_button.invoke()
+                    wait_for(lambda:not archive.busy,"Cached TAR extraction failed")
+                    assert (tar_target/"Docs"/"a.bin").read_bytes()==b"binary"
+                    assert (tar_target/"second.txt").read_bytes()==b"text"
+                    assert archive.tree.set(archive.tree_items["Docs/a.bin"][0],"download")=="已完成"
+                    assert archive.file_progress.get()==1
+                finally:app.native_dialog=original_dialog
+                cache=archive.tar_cache
+                local_tar=Path(folder)/"sample.TGZ";local_tar.write_bytes(tar_payload)
+                archive.start(str(local_tar),False)
+                wait_for(lambda:not archive.busy and archive.tar_mode,"Local TGZ listing failed")
+                assert archive.local_source==str(local_tar) and cache.closed
+                report["local_and_remote_tar"]=True
                 archive.tree.selection_remove(*archive.tree.selection());root.update()
                 assert archive.extract_button.cget("state")=="disabled"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
