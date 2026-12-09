@@ -1,6 +1,6 @@
 """Pzb desktop page."""
 import queue, threading, re, json
-from tkinter import filedialog, ttk, messagebox
+from tkinter import filedialog, font as tkfont, ttk, messagebox
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 import customtkinter as ctk
@@ -13,6 +13,7 @@ from tar_archive import TAR_SUFFIXES, extract_tar, list_tar, preview_remote_tar,
 
 ARCHIVE_COLUMNS = ("path", "size", "compressed")
 DISPLAY_LIMIT = 10000
+MIN_PATH_WIDTH = 160
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
@@ -24,6 +25,8 @@ class ArchivePage(ctk.CTkFrame):
         self.preview_incomplete = False
         self.preview_bytes = (0, None)
         self.extract_after_preview = None
+        self.reading = False
+        self.discard_read = False
         self.tree_paths = {}
         self.tree_items = {}
         self.download_status = {}
@@ -39,12 +42,16 @@ class ArchivePage(ctk.CTkFrame):
         source=ctk.CTkFrame(self,fg_color="transparent")
         source.grid(row=2,column=0,sticky="ew",padx=26,pady=4);source.grid_columnconfigure(0,weight=1)
         self.url=ctk.CTkEntry(source,placeholder_text="输入地址")
-        self.url.grid(row=0,column=0,sticky="ew",padx=(0,8))
+        self.url.grid(row=0,column=0,sticky="ew",padx=(0,4))
+        self.clear_url_button=ctk.CTkButton(source,text="×",width=30,command=self.clear_url,
+                                           fg_color=("#E7EAF0","#35353D"),text_color=("#24262C","#F5F5F7"),
+                                           hover_color=("#D7DCE5","#474751"))
+        self.clear_url_button.grid(row=0,column=1,padx=(0,4))
         self.remote_button=ctk.CTkButton(source,text="解析",width=74,command=lambda:self.start(self.url.get().strip(),True))
-        self.remote_button.grid(row=0,column=1,padx=4)
+        self.remote_button.grid(row=0,column=2,padx=4)
         self.local_button=ctk.CTkButton(source,text="本地压缩包",width=90,command=self.open_local)
-        self.local_button.grid(row=0,column=2)
-        ctk.CTkButton(source,text="连接设置",width=86,command=self.connection_settings).grid(row=0,column=3,padx=(8,0))
+        self.local_button.grid(row=0,column=3)
+        ctk.CTkButton(source,text="连接设置",width=86,command=self.connection_settings).grid(row=0,column=4,padx=(8,0))
         search=ctk.CTkFrame(self,fg_color="transparent")
         search.grid(row=3,column=0,sticky="ew",padx=26,pady=(12,8));search.grid_columnconfigure(0,weight=1)
         self.term=ctk.CTkEntry(search,placeholder_text="搜索文件名称或完整路径")
@@ -63,8 +70,11 @@ class ArchivePage(ctk.CTkFrame):
         frame.grid(row=5,column=0,sticky="nsew",padx=26,pady=4)
         frame.grid_columnconfigure(0,weight=1);frame.grid_rowconfigure(0,weight=1)
         self.tree=ttk.Treeview(frame,columns=(*ARCHIVE_COLUMNS,"download"),displaycolumns=ARCHIVE_COLUMNS,show="headings",selectmode="extended")
-        for k,t,w in (("path","文件路径",390),("size","原始大小",100),("compressed","压缩大小",100),("download","下载进度",100)):
-            self.tree.heading(k,text=t);self.tree.column(k,width=w,minwidth=70,stretch=k=="path")
+        style_font=ttk.Style(self).lookup("Treeview","font") or "TkDefaultFont"
+        self.path_font=tkfont.Font(root=self,font=style_font)
+        self.path_width=MIN_PATH_WIDTH
+        for k,t,w in (("path","文件路径",MIN_PATH_WIDTH),("size","原始大小",100),("compressed","压缩大小",100),("download","下载进度",100)):
+            self.tree.heading(k,text=t);self.tree.column(k,width=w,minwidth=w if k=="path" else 70,stretch=k=="path")
         self.tree.grid(row=0,column=0,sticky="nsew")
         self.tree.bind("<Double-1>",self.enter_directory)
         self.tree.bind("<<TreeviewSelect>>",lambda _:self.update_selection())
@@ -76,14 +86,16 @@ class ArchivePage(ctk.CTkFrame):
         hbar.grid(row=1,column=0,sticky="ew");self.tree.configure(xscrollcommand=hbar.set)
         bottom=ctk.CTkFrame(self,fg_color="transparent")
         bottom.grid(row=6,column=0,sticky="ew",padx=26,pady=(8,16));bottom.grid_columnconfigure(0,weight=1)
-        self.status=ctk.CTkLabel(bottom,text="等待解析",anchor="w",text_color="gray")
+        self.status=ctk.CTkLabel(bottom,text="等待解析",anchor="w",justify="left",wraplength=160,text_color="gray")
         self.status.grid(row=0,column=0,sticky="ew")
-        ctk.CTkButton(bottom,text="全选",width=65,command=self.select_all).grid(row=0,column=1,padx=4)
-        ctk.CTkButton(bottom,text="复制路径",width=90,command=self.copy_path).grid(row=0,column=2,padx=4)
+        self.clear_preview_button=ctk.CTkButton(bottom,text="清空预览",width=84,command=self.clear_preview,state="disabled")
+        self.clear_preview_button.grid(row=0,column=1,padx=4)
+        ctk.CTkButton(bottom,text="全选",width=65,command=self.select_all).grid(row=0,column=2,padx=4)
+        ctk.CTkButton(bottom,text="复制路径",width=90,command=self.copy_path).grid(row=0,column=3,padx=4)
         self.extract_button=ctk.CTkButton(bottom,text="本地解压",width=106,command=self.extract_selected,state="disabled")
-        self.extract_button.grid(row=0,column=3,padx=(4,0))
+        self.extract_button.grid(row=0,column=4,padx=(4,0))
         self.cancel_button=ctk.CTkButton(bottom,text="取消",width=66,command=self.cancel_operation)
-        self.cancel_button.grid(row=0,column=4,padx=(8,0));self.cancel_button.grid_remove()
+        self.cancel_button.grid(row=0,column=5,padx=(8,0));self.cancel_button.grid_remove()
         self.progress=ctk.CTkProgressBar(self);self.progress.set(0)
         self.current_download = ctk.CTkFrame(self, fg_color="transparent")
         self.current_download.grid_columnconfigure(0, weight=1)
@@ -94,7 +106,7 @@ class ArchivePage(ctk.CTkFrame):
         self.preserve_structure=ctk.BooleanVar(value=True)
         self.remote_preserve_structure=ctk.BooleanVar(value=False)
         self.preserve_checkbox=ctk.CTkCheckBox(bottom,text="保留目录结构",variable=self.preserve_structure)
-        self.preserve_checkbox.grid(row=1,column=0,columnspan=5,sticky="w",pady=(9,0));self.preserve_checkbox.grid_remove()
+        self.preserve_checkbox.grid(row=1,column=0,columnspan=6,sticky="w",pady=(9,0));self.preserve_checkbox.grid_remove()
     def connection_settings(self):
         if self.connection_dialog and self.connection_dialog.winfo_exists():
             self.connection_dialog.lift();return
@@ -176,6 +188,40 @@ class ArchivePage(ctk.CTkFrame):
         return []
     def table_columns(self):
         return ("path","size") if self.tar_mode else ARCHIVE_COLUMNS
+    def clear_url(self):
+        self.url.delete(0,"end")
+        self.url.focus_set()
+    def reset_results(self, *, tar_mode=False):
+        if self.job:
+            self.after_cancel(self.job)
+            self.job=None
+        self.rows=[]
+        self.local_source=None
+        self.remote_source=None
+        self.remote_version=None
+        self.pending_local=None
+        self.pending_remote=None
+        self.tar_mode=tar_mode
+        self.preview_incomplete=False
+        self.preview_bytes=(0,None)
+        self.extract_after_preview=None
+        self.path_entry.delete(0,"end")
+        self.download_status.clear()
+        self.current_download.grid_remove()
+        self.tree.configure(displaycolumns=self.table_columns())
+        self.clear_table()
+        self.update_selection()
+    def clear_preview(self):
+        if self.busy and not self.reading:return
+        if self.reading:
+            self.discard_read=True
+            self.previewing=False
+            self.cancel.set()
+            self.progress.stop()
+            self.progress.grid_remove()
+            self.cancel_button.grid_remove()
+        self.reset_results()
+        self.status.configure(text="正在停止读取…" if self.reading else "等待解析")
     def update_selection(self):
         selected=self.selected_paths()
         names=self.extractable_names(selected)
@@ -184,6 +230,8 @@ class ArchivePage(ctk.CTkFrame):
         label="提取所选" if self.tar_mode else "下载所选" if self.remote_source else "本地解压"
         can_extract = not self.busy or (self.previewing and not self.cancel.is_set())
         self.extract_button.configure(state="normal" if names and can_extract else "disabled",text=label)
+        can_clear=(self.reading and not self.discard_read) or (not self.busy and bool(self.local_source or self.remote_source or self.rows))
+        self.clear_preview_button.configure(state="normal" if can_clear else "disabled")
         if selected and not self.busy and (self.local_source or self.remote_source):
             action="提取" if self.tar_mode else "下载" if self.remote_source else "解压"
             self.status.configure(text=f"已选 {len(selected)} 项 · 可{action} {len(names)} 个文件" if names else f"已选 {len(selected)} 项 · 没有可{action}的文件")
@@ -352,19 +400,12 @@ class ArchivePage(ctk.CTkFrame):
             self.app.log.warning("Pzb：连接设置无效：%s",exc)
             self.status.configure(text=str(exc));return
         self.app.log.info("Pzb：开始解析%s压缩包", "远程" if remote else "本地")
-        self.busy=True
+        self.busy=self.reading=True
+        self.discard_read=False
         self.cancel.clear()
-        self.tar_mode=tar_mode
         self.previewing=remote and tar_mode
-        self.preview_incomplete=False
-        self.preview_bytes=(0,None)
-        self.extract_after_preview=None
-        self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
-        self.current_download.grid_remove()
-        self.download_status.clear()
-        self.tree.configure(displaycolumns=self.table_columns())
+        self.reset_results(tar_mode=tar_mode)
         self.pending_local=None if remote else source;self.pending_remote=source if remote else None
-        self.rows=[];self.path_entry.delete(0,"end");self.render()
         self.status.configure(text="正在打开远程 TAR…" if self.previewing else "解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
         self.cancel_button.configure(state="normal",text="停止预览" if self.previewing else "取消");self.cancel_button.grid()
@@ -404,6 +445,7 @@ class ArchivePage(ctk.CTkFrame):
         for _ in range(12):
             try:kind,result=self.result.get_nowait()
             except queue.Empty:break
+            if self.discard_read and kind not in ("ready","error"):continue
             cancelled=self.cancel.is_set()
             if kind=="opened":
                 self.remote_source=self.pending_remote
@@ -431,10 +473,14 @@ class ArchivePage(ctk.CTkFrame):
                     self.progress.configure(mode="indeterminate")
                     self.progress.start()
                 continue
-            self.busy=False
+            self.busy=self.reading=False
             self.progress.stop();self.progress.grid_remove();self.cancel_button.grid_remove()
             self.remote_button.configure(state="normal");self.local_button.configure(state="normal")
-            if self.previewing:
+            if self.discard_read:
+                self.discard_read=False
+                self.status.configure(text="等待解析")
+                self.update_selection()
+            elif self.previewing:
                 self.previewing=False
                 self.preview_incomplete=kind!="ready"
                 self.update_selection()
@@ -453,6 +499,7 @@ class ArchivePage(ctk.CTkFrame):
                 self.extract_after_preview=None
             elif cancelled:
                 self.status.configure(text="已取消解析")
+                self.update_selection()
             elif kind=="ready":
                 self.rows,self.remote_version=result
                 self.app.log.info("Pzb：解析完成，读取 %s 条目录记录",len(self.rows))
@@ -462,6 +509,7 @@ class ArchivePage(ctk.CTkFrame):
             else:
                 self.app.log.warning("Pzb：解析失败：%s",result)
                 self.status.configure(text="解析失败："+result[:160])
+                self.update_selection()
             return
         if self.previewing and not self.cancel.is_set():
             done,size=self.preview_bytes
@@ -476,18 +524,28 @@ class ArchivePage(ctk.CTkFrame):
         visible=filter_directory(rows,self.path_entry.get(),self.recursive.get())
         return filter_entries(visible,self.term.get(),self.regex.get())
     def append_rows(self, rows):
+        width=self.path_width
         for path,size,compressed,directory in rows[:DISPLAY_LIMIT-len(self.tree_paths)]:
             sizes = ("—", "—") if directory else (human(size), human(compressed) if compressed is not None else "—")
             item=self.tree.insert("","end",values=(path,*sizes,self.download_status.get(path,"")))
             self.tree_paths[item]=path
             self.tree_items.setdefault(path, []).append(item)
+            width=max(width,self.path_font.measure(path)+24)
+        if width!=self.path_width:
+            self.path_width=width
+            self.tree.column("path",width=width,minwidth=width)
+    def clear_table(self):
+        self.tree.delete(*self.tree.get_children())
+        self.tree_paths.clear()
+        self.tree_items.clear()
+        self.path_width=MIN_PATH_WIDTH
+        self.tree.column("path",width=self.path_width,minwidth=self.path_width)
+        self.tree.xview_moveto(0)
     def render(self):
         self.job=None
         try:visible=self.visible_rows(self.rows)
         except re.error:self.status.configure(text="正则表达式无效");return
-        self.tree.delete(*self.tree.get_children())
-        self.tree_paths.clear()
-        self.tree_items.clear()
+        self.clear_table()
         self.append_rows(visible)
         if not self.busy:
             if self.remote_source and self.tar_mode:

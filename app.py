@@ -1236,6 +1236,40 @@ if __name__=="__main__":
                 wait_for(lambda:not archive.busy and archive.tar_mode,"Local TGZ listing failed")
                 assert archive.local_source==str(local_tar) and archive.remote_source is None
                 report["local_and_remote_tar"]=True
+                next_url="https://example.invalid/another.tar.gz"
+                archive.url.insert(0,next_url)
+                archive.clear_url_button.invoke()
+                assert archive.url.get()=="" and archive.local_source==str(local_tar) and archive.rows
+                archive.url.insert(0,next_url)
+                archive.set_directory("Docs")
+                archive.clear_preview_button.invoke()
+                assert archive.url.get()==next_url and not archive.path_entry.get()
+                assert not archive.rows and not archive.tree.get_children() and archive.local_source is None
+                assert archive.extract_button.cget("state")=="disabled"
+                long_path="folder/"+("很长的路径segment/"*28)+"file.bin"
+                def pending_preview(source,cancel,opened,found,progress,*connection):
+                    assert source==next_url
+                    opened((10000,'"test"',None))
+                    found([(long_path,7,None,False),("short.txt",3,None,False)])
+                    if not cancel.wait(10):raise TimeoutError("Preview was not stopped")
+                    found([("late.txt",1,None,False)])
+                    raise InterruptedError("已取消")
+                with patch("pzbflow.preview_remote_tar",side_effect=pending_preview):
+                    archive.start(next_url,True)
+                    wait_for(lambda:long_path in archive.tree_items,"Streaming preview did not show its first results")
+                    width=archive.tree.column("path","width")
+                    assert width>=archive.path_font.measure(long_path) and archive.tree.xview()[1]<1
+                    archive.tree.xview_moveto(1)
+                    assert archive.tree.xview()[1]==1
+                    archive.term.insert(0,"short.txt");archive.render();root.update_idletasks()
+                    assert archive.tree.column("path","width")<width and archive.tree.xview()[0]==0
+                    archive.term.delete(0,"end");archive.render()
+                    archive.clear_preview_button.invoke()
+                    assert not archive.rows and not archive.tree.get_children()
+                    wait_for(lambda:not archive.busy,"Cleared preview did not finish stopping")
+                    assert not archive.rows and not archive.tree.get_children() and archive.remote_source is None
+                    assert archive.status.cget("text")=="等待解析" and archive.url.get()==next_url
+                report["pzb_clear_and_auto_width"]=True
                 archive.tree.selection_remove(*archive.tree.selection());root.update()
                 assert archive.extract_button.cget("state")=="disabled"
                 assert archive.upstream_button.cget("text")=="检查 pzb 更新"
