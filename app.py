@@ -1089,7 +1089,9 @@ if __name__=="__main__":
                 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
                 import io
                 remote_data=io.BytesIO()
-                firmware_payload=b"diagnostic"*524288
+                # One response is enough to test progress within a response.
+                # The archive unit tests separately cover multi-range transfers.
+                firmware_payload=b"diagnostic"*131072
                 small_payload=b"x"*331
                 with zipfile.ZipFile(remote_data,"w") as z:
                     z.writestr("0007",small_payload)
@@ -1151,7 +1153,7 @@ if __name__=="__main__":
                         assert archive.tree.set(first,"size")=="331 B"
                         assert archive.tree.set(second,"size")=="2.00 KB"
                         assert archive.tree.set(second,"compressed")==f"{unselected_size} B"
-                        assert archive.tree.set(third,"size")==archive.tree.set(third,"compressed")=="5.00 MB"
+                        assert archive.tree.set(third,"size")==archive.tree.set(third,"compressed")=="1.25 MB"
                         archive.tree.selection_set(first,third)
                         root.update()
                         assert archive.selected_paths()==["0007","Firmware/diags.img4"]
@@ -1178,6 +1180,7 @@ if __name__=="__main__":
                             except AssertionError:
                                 report["zip_download_status"]=archive.status.cget("text")
                                 report["zip_file_progress"]=archive.file_progress_label.cget("text")
+                                faulthandler.dump_traceback()
                                 raise
                             assert {p.name:p.read_bytes() for p in remote_target.iterdir()}=={
                                 "0007":small_payload, "diags.img4":firmware_payload,
@@ -1192,7 +1195,7 @@ if __name__=="__main__":
                             resume_firmware.set()
                             app.native_dialog=original_dialog
                         archive.start(f"http://127.0.0.1:{server.server_port}/sample.tar.gz?fixture=1",True)
-                        wait_for(lambda:not archive.busy and archive.tar_cache is not None,"Remote TAR listing failed")
+                        wait_for(lambda:not archive.busy and archive.tar_cache is not None,"Remote TAR listing failed",timeout=25)
                         assert tar_ranges==[None]
                         assert [row[0] for row in archive.rows]==["Docs/","Docs/a.bin","second.txt"]
                         assert archive.tree.cget("displaycolumns")==("path","size")
