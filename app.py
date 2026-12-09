@@ -899,6 +899,8 @@ if __name__=="__main__":
     if len(sys.argv)>2 and sys.argv[1]=="--ui-self-test":
         import json,tempfile
         from unittest.mock import patch
+        # The archive fixtures are loopback-only, including on runners with system proxies.
+        os.environ["no_proxy"]="127.0.0.1,localhost"
         report={};root=ctk.CTk();root.withdraw()
         store=tempfile.TemporaryDirectory();app=None
         try:
@@ -1115,13 +1117,6 @@ if __name__=="__main__":
                 class RangeHandler(BaseHTTPRequestHandler):
                     def log_message(self,*args):pass
                     def do_GET(self):
-                        if self.path=="/sample.tar.gz?fixture=1":
-                            tar_ranges.append(self.headers.get("Range"))
-                            self.send_response(200)
-                            self.send_header("Content-Length",str(len(tar_payload)))
-                            self.end_headers()
-                            self.wfile.write(tar_payload)
-                            return
                         try:
                             start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
                             if not 0<=start<=end<len(payload):raise ValueError()
@@ -1194,15 +1189,34 @@ if __name__=="__main__":
                             send_firmware_part.set()
                             resume_firmware.set()
                             app.native_dialog=original_dialog
-                        archive.start(f"http://127.0.0.1:{server.server_port}/sample.tar.gz?fixture=1",True)
-                        wait_for(lambda:not archive.busy and archive.tar_cache is not None,"Remote TAR listing failed",timeout=25)
-                        assert tar_ranges==[None]
-                        assert [row[0] for row in archive.rows]==["Docs/","Docs/a.bin","second.txt"]
-                        assert archive.tree.cget("displaycolumns")==("path","size")
                     finally:server.shutdown();server_thread.join()
                 report["remote_pzb_get_saved"]=True
                 report["remote_per_file_progress"]=True
                 report["pzb_size_units"]=True
+                class TarHandler(BaseHTTPRequestHandler):
+                    def log_message(self,*args):pass
+                    def do_GET(self):
+                        tar_ranges.append(self.headers.get("Range"))
+                        self.send_response(200)
+                        self.send_header("Content-Length",str(len(tar_payload)))
+                        self.end_headers()
+                        self.wfile.write(tar_payload)
+                with ThreadingHTTPServer(("127.0.0.1",0),TarHandler) as server:
+                    server_thread=threading.Thread(target=server.serve_forever,daemon=True);server_thread.start()
+                    try:
+                        archive.start(f"http://127.0.0.1:{server.server_port}/sample.tar.gz?fixture=1",True)
+                        try:
+                            wait_for(lambda:not archive.busy,"Remote TAR listing timed out",timeout=25)
+                        except AssertionError:
+                            report["tar_requests"]=tar_ranges
+                            report["tar_listing_status"]=archive.status.cget("text")
+                            faulthandler.dump_traceback()
+                            raise
+                        assert archive.tar_cache is not None, archive.status.cget("text")
+                        assert tar_ranges==[None]
+                        assert [row[0] for row in archive.rows]==["Docs/","Docs/a.bin","second.txt"]
+                        assert archive.tree.cget("displaycolumns")==("path","size")
+                    finally:server.shutdown();server_thread.join()
                 archive.tree.selection_set(archive.tree_items["Docs/"][0],archive.tree_items["second.txt"][0])
                 root.update()
                 assert archive.extract_button.cget("text")=="提取所选" and archive.extract_button.cget("state")=="normal"

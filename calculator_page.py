@@ -147,6 +147,9 @@ class CalculatorPage(ctk.CTkFrame):
         ctk.CTkLabel(header, text="点击翻转 · 橙框为符号位", text_color=MUTED, font=ctk.CTkFont(size=11)).pack(side="right")
         self.bit_grid = ctk.CTkFrame(panel, fg_color="transparent")
         self.bit_grid.grid(row=1, column=0, sticky="ew", padx=10, pady=(3, 10))
+        # Keep the font objects alive when a word-size change destroys the old buttons.
+        self.bit_index_font = ctk.CTkFont(family=self.mono, size=11)
+        self.bit_font = ctk.CTkFont(family=self.mono, size=12)
         self.layout_bits()
 
     def layout_bits(self):
@@ -161,12 +164,12 @@ class CalculatorPage(ctk.CTkFrame):
         for row, high in enumerate(range(bits - 1, -1, -columns)):
             low = high - columns + 1
             ctk.CTkLabel(self.bit_grid, text=f"{high}–{low}", width=48, text_color=MUTED,
-                         font=ctk.CTkFont(family=self.mono, size=11)).grid(row=row, column=0, sticky="w", padx=(0, 5))
+                         font=self.bit_index_font).grid(row=row, column=0, sticky="w", padx=(0, 5))
             for column, bit in enumerate(range(high, low - 1, -1), start=1):
                 button = ctk.CTkButton(self.bit_grid, text="0", width=0, height=25, corner_radius=5,
                                        border_width=1, border_color=ORANGE if bit == bits - 1 else BORDER,
                                        fg_color=KEY, text_color=MUTED, hover_color=BORDER,
-                                       font=ctk.CTkFont(family=self.mono, size=12),
+                                       font=self.bit_font,
                                        command=lambda index=bit: self.flip_bit(index))
                 button.grid(row=row, column=column, sticky="ew", padx=(5 if column % 4 == 1 else 2, 2), pady=2)
                 self.bit_buttons[bit] = button
