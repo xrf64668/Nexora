@@ -6,9 +6,7 @@ import gzip
 import lzma
 import os
 from pathlib import Path
-import shutil
 import tarfile
-import tempfile
 import time
 
 from archive_reader import ArchiveHTTP
@@ -30,73 +28,74 @@ def tar_version(stream):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def download_tar(url, progress, cancel, credentials=None, ca_file=None):
-    """Return a temporary, seekable file containing one complete HTTP response."""
+@contextmanager
+def remote_tar_response(url, cancel, credentials=None, ca_file=None, *, expected_version=None, progress=None):
+    """Open a sequential HTTP response, verifying the archive identity when available."""
     check_cancel(cancel)
     connection = ArchiveHTTP(url, credentials, ca_file)
-    temporary = tempfile.TemporaryFile(prefix="nexora-tar-")
-    try:
-        with connection.open() as response:
-            if response.status != 200:
-                raise OSError("服务器未返回完整的 TAR 压缩包")
-            length = response.headers.get("Content-Length")
-            size = int(length) if length is not None else None
-            if size is not None:
-                if size <= 0:
-                    raise OSError("TAR 压缩包大小无效")
-                if size > shutil.disk_usage(tempfile.gettempdir()).free:
-                    raise OSError("临时目录空间不足，无法缓存整个 TAR 压缩包")
-            received = 0
-            progress(received, size)
-            last_report = time.monotonic()
-            while True:
-                check_cancel(cancel)
-                block = response.read1(CHUNK)
-                if not block:
-                    break
-                temporary.write(block)
-                received += len(block)
-                now = time.monotonic()
-                if now - last_report >= .15:
-                    progress(received, size)
-                    last_report = now
-            if size is not None and received != size:
-                raise OSError(f"TAR 压缩包下载不完整（{received}/{size} 字节）")
-            check_cancel(cancel)
-            progress(received, size)
-            check_cancel(cancel)
-        temporary.seek(0)
-        return temporary
-    except BaseException:
-        temporary.close()
-        raise
+    with connection.open() as response:
+        if response.status != 200:
+            raise OSError("服务器未返回完整的 TAR 数据流")
+        length = response.headers.get("Content-Length")
+        size = int(length) if length is not None else None
+        if size is not None and size <= 0:
+            raise OSError("TAR 压缩包大小无效")
+        version = size, response.headers.get("ETag"), response.headers.get("Last-Modified")
+        if expected_version is not None and version != expected_version:
+            raise OSError("远程 TAR 压缩包已变化，请重新预览")
+        stream = CancellableReader(response, cancel, progress=progress, size=size)
+        yield stream, version
 
 
 class CancellableReader:
-    def __init__(self, stream, cancel):
+    def __init__(self, stream, cancel, prefix=b"", *, progress=None, size=None):
         self.stream = stream
         self.cancel = cancel
+        self.prefix = prefix
+        self.progress = progress
+        self.size = size
+        self.received = 0
+        self.last_report = 0.0
 
-    def read(self, size):
+    def seekable(self):
+        return False
+
+    def read(self, size=-1):
         check_cancel(self.cancel)
-        return self.stream.read(size)
+        if self.prefix:
+            count = len(self.prefix) if size < 0 else min(size, len(self.prefix))
+            prefix, self.prefix = self.prefix[:count], self.prefix[count:]
+            if size == count:
+                return prefix
+            return prefix + self.stream.read(size - count if size >= 0 else -1)
+        data = self.stream.read(size)
+        check_cancel(self.cancel)
+        if size != 0 and (self.progress is not None or self.size is not None):
+            self.received += len(data)
+            if not data and self.size is not None and self.received != self.size:
+                raise OSError(f"TAR 数据流不完整（{self.received}/{self.size} 字节）")
+            if self.progress is not None:
+                now = time.monotonic()
+                if not data or now - self.last_report >= .15:
+                    self.progress(self.received, self.size)
+                    self.last_report = now
+        return data
 
 
 @contextmanager
 def open_tar(stream, cancel):
     check_cancel(cancel)
-    stream.seek(0)
     header = stream.read(6)
-    stream.seek(0)
+    source = CancellableReader(stream, cancel, header)
     with ExitStack() as stack:
         if header.startswith(b"\x1f\x8b"):
-            stream = stack.enter_context(gzip.GzipFile(fileobj=stream, mode="rb"))
+            source = stack.enter_context(gzip.GzipFile(fileobj=source, mode="rb"))
         elif header.startswith(b"BZh"):
-            stream = stack.enter_context(bz2.BZ2File(stream))
+            source = stack.enter_context(bz2.BZ2File(source))
         elif header.startswith(b"\xfd7zXZ\x00"):
-            stream = stack.enter_context(lzma.LZMAFile(stream))
-        reader = CancellableReader(stream, cancel)
-        archive = stack.enter_context(tarfile.open(fileobj=reader, mode="r|", bufsize=64 * 1024))
+            source = stack.enter_context(lzma.LZMAFile(source))
+        reader = CancellableReader(source, cancel)
+        archive = stack.enter_context(tarfile.open(fileobj=reader, mode="r|", bufsize=16 * 1024))
         yield archive, reader
 
 
@@ -118,28 +117,61 @@ def member_parts(member):
     return safe_file_parts(name.rstrip("/") if member.isdir() else name)
 
 
+def directory_rows(archive, cancel):
+    seen = set()
+    for member in members(archive, cancel):
+        if not (member.isfile() or member.isdir()) or not (parts := member_parts(member)):
+            continue
+        for length in range(1, len(parts)):
+            parent = "/".join(parts[:length]) + "/"
+            if parent not in seen:
+                seen.add(parent)
+                yield parent, 0, None, True
+        is_dir = member.isdir()
+        name = "/".join(parts) + ("/" if is_dir else "")
+        if name not in seen:
+            seen.add(name)
+            yield name, member.size, None, is_dir
+
+
 def list_tar(stream, cancel):
     """List safe regular files and directories, including implicit ancestors."""
-    rows = {}
     version = tar_version(stream)
+    stream.seek(0)
     with open_tar(stream, cancel) as (archive, reader):
-        for member in members(archive, cancel):
-            if not (member.isfile() or member.isdir()):
-                continue
-            parts = member_parts(member)
-            if not parts:
-                continue
-            for length in range(1, len(parts)):
-                parent = "/".join(parts[:length]) + "/"
-                rows.setdefault(parent, (parent, 0, None, True))
-            name = "/".join(parts) + ("/" if member.isdir() else "")
-            rows.setdefault(name, (name, member.size, None, member.isdir()))
+        rows = list(directory_rows(archive, cancel))
         # Consume the compression trailer even if tar stops at the first zero block.
         while reader.read(CHUNK):
             pass
     if tar_version(stream) != version:
         raise OSError("TAR 压缩包已变化，请重新解析")
-    return list(rows.values()), version
+    return rows, version
+
+
+def preview_remote_tar(url, cancel, opened, found, progress, credentials=None, ca_file=None):
+    """Emit rows while scanning the remote archive, without retaining its contents."""
+    with remote_tar_response(url, cancel, credentials, ca_file, progress=progress) as (stream, version):
+        with open_tar(stream, cancel) as (archive, reader):
+            opened(version)
+            batch = []
+            last_report = 0.0
+            first_file = True
+            try:
+                for row in directory_rows(archive, cancel):
+                    batch.append(row)
+                    now = time.monotonic()
+                    is_file = not row[3]
+                    if (first_file and is_file) or row[1] >= 64 * 1024 or len(batch) >= 128 or now - last_report >= .15:
+                        found(batch)
+                        batch = []
+                        last_report = now
+                    if is_file:
+                        first_file = False
+            finally:
+                if batch:
+                    found(batch)
+            while reader.read(CHUNK):
+                pass
 
 
 def extract_tar(stream, selected_sizes, directory, progress, cancel, *, preserve=False,
@@ -150,6 +182,8 @@ def extract_tar(stream, selected_sizes, directory, progress, cancel, *, preserve
         return success, failures
     if expected_version is not None and expected_version != tar_version(stream):
         raise OSError("TAR 压缩包已变化，请重新解析")
+    if stream.seekable():
+        stream.seek(0)
     destination = Path(directory).resolve()
     if not destination.is_dir():
         raise ValueError("保存目录不存在")

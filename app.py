@@ -1212,30 +1212,29 @@ if __name__=="__main__":
                             report["tar_listing_status"]=archive.status.cget("text")
                             faulthandler.dump_traceback()
                             raise
-                        assert archive.tar_cache is not None, archive.status.cget("text")
+                        assert archive.remote_source and archive.status.cget("text").startswith("预览完成"), archive.status.cget("text")
                         assert tar_ranges==[None]
                         assert [row[0] for row in archive.rows]==["Docs/","Docs/a.bin","second.txt"]
                         assert archive.tree.cget("displaycolumns")==("path","size")
+                        archive.tree.selection_set(archive.tree_items["Docs/"][0],archive.tree_items["second.txt"][0])
+                        root.update()
+                        assert archive.extract_button.cget("text")=="提取所选" and archive.extract_button.cget("state")=="normal"
+                        archive.preserve_checkbox.select()
+                        tar_target=Path(folder)/"tar-output";tar_target.mkdir()
+                        try:
+                            app.native_dialog=lambda function,*args,**kwargs: str(tar_target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
+                            archive.extract_button.invoke()
+                            wait_for(lambda:not archive.busy,"Streaming TAR extraction failed",timeout=25)
+                            assert (tar_target/"Docs"/"a.bin").read_bytes()==b"binary"
+                            assert (tar_target/"second.txt").read_bytes()==b"text"
+                            assert archive.tree.set(archive.tree_items["Docs/a.bin"][0],"download")=="已完成"
+                            assert archive.file_progress.get()==1 and tar_ranges==[None,None]
+                        finally:app.native_dialog=original_dialog
                     finally:server.shutdown();server_thread.join()
-                archive.tree.selection_set(archive.tree_items["Docs/"][0],archive.tree_items["second.txt"][0])
-                root.update()
-                assert archive.extract_button.cget("text")=="提取所选" and archive.extract_button.cget("state")=="normal"
-                archive.preserve_checkbox.select()
-                tar_target=Path(folder)/"tar-output";tar_target.mkdir()
-                try:
-                    app.native_dialog=lambda function,*args,**kwargs: str(tar_target) if function==filedialog.askdirectory else original_dialog(function,*args,**kwargs)
-                    archive.extract_button.invoke()
-                    wait_for(lambda:not archive.busy,"Cached TAR extraction failed")
-                    assert (tar_target/"Docs"/"a.bin").read_bytes()==b"binary"
-                    assert (tar_target/"second.txt").read_bytes()==b"text"
-                    assert archive.tree.set(archive.tree_items["Docs/a.bin"][0],"download")=="已完成"
-                    assert archive.file_progress.get()==1
-                finally:app.native_dialog=original_dialog
-                cache=archive.tar_cache
                 local_tar=Path(folder)/"sample.TGZ";local_tar.write_bytes(tar_payload)
                 archive.start(str(local_tar),False)
                 wait_for(lambda:not archive.busy and archive.tar_mode,"Local TGZ listing failed")
-                assert archive.local_source==str(local_tar) and cache.closed
+                assert archive.local_source==str(local_tar) and archive.remote_source is None
                 report["local_and_remote_tar"]=True
                 archive.tree.selection_remove(*archive.tree.selection());root.update()
                 assert archive.extract_button.cget("state")=="disabled"

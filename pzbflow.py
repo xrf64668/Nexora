@@ -1,5 +1,5 @@
 """Pzb desktop page."""
-import queue, threading, re, json, os
+import queue, threading, re, json
 from tkinter import filedialog, ttk, messagebox
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -9,17 +9,21 @@ from engine import human
 from pzb_release import check_latest
 from local_documents import extract_documents, selected_documents
 from remote_archive import download_remote_files, selected_remote_files
-from tar_archive import TAR_SUFFIXES, download_tar, extract_tar, list_tar
+from tar_archive import TAR_SUFFIXES, extract_tar, list_tar, preview_remote_tar, remote_tar_response
 
 ARCHIVE_COLUMNS = ("path", "size", "compressed")
+DISPLAY_LIMIT = 10000
 
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent", corner_radius=0)
-        self.app=app; self.rows=[]; self.result=queue.Queue(); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
+        self.app=app; self.rows=[]; self.result=queue.Queue(maxsize=16); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
         self.remote_version = None
         self.tar_mode = False
-        self.tar_cache = None
+        self.previewing = False
+        self.preview_incomplete = False
+        self.preview_bytes = (0, None)
+        self.extract_after_preview = None
         self.tree_paths = {}
         self.tree_items = {}
         self.download_status = {}
@@ -178,7 +182,8 @@ class ArchivePage(ctk.CTkFrame):
         if self.local_source or self.remote_source:self.preserve_checkbox.grid()
         else:self.preserve_checkbox.grid_remove()
         label="提取所选" if self.tar_mode else "下载所选" if self.remote_source else "本地解压"
-        self.extract_button.configure(state="normal" if names and not self.busy else "disabled",text=label)
+        can_extract = not self.busy or (self.previewing and not self.cancel.is_set())
+        self.extract_button.configure(state="normal" if names and can_extract else "disabled",text=label)
         if selected and not self.busy and (self.local_source or self.remote_source):
             action="提取" if self.tar_mode else "下载" if self.remote_source else "解压"
             self.status.configure(text=f"已选 {len(selected)} 项 · 可{action} {len(names)} 个文件" if names else f"已选 {len(selected)} 项 · 没有可{action}的文件")
@@ -208,14 +213,23 @@ class ArchivePage(ctk.CTkFrame):
         self.set_download_status(progress.name, percent if progress.status == "downloading" else phase)
         self.file_progress.set(fraction)
         self.file_progress_label.configure(text=f"{phase} · {name} · {human(progress.downloaded)} / {human(progress.size)} · {percent}")
-    def extract_selected(self):
-        if self.busy or not (self.local_source or self.remote_source):return
-        selected=self.selected_paths();remote=bool(self.remote_source)
-        names=self.extractable_names(selected)
+    def extract_selected(self, selection=None):
+        if self.closed or not (self.local_source or self.remote_source):return
+        remote=bool(self.remote_source)
+        if selection is None:
+            selected=self.selected_paths()
+            names=self.extractable_names(selected)
+        else:
+            selected,names=selection
         if not names:return
+        if self.busy:
+            if self.previewing and not self.cancel.is_set():
+                self.extract_after_preview=(selected,names)
+                self.cancel_operation()
+            return
         source = self.remote_source if remote else self.local_source
         try:
-            credentials, ca_file = self.connection_for(source) if remote and not self.tar_mode else (None, None)
+            credentials, ca_file = self.connection_for(source) if remote else (None, None)
         except ValueError as exc:
             self.status.configure(text=str(exc));return
         action="提取" if self.tar_mode else "下载" if remote else "解压"
@@ -226,7 +240,7 @@ class ArchivePage(ctk.CTkFrame):
         self.last_directory=directory
         preserve=(self.remote_preserve_structure if remote else self.preserve_structure).get()
         version = self.remote_version
-        tar_mode, cache = self.tar_mode, self.tar_cache
+        tar_mode = self.tar_mode
         selected_sizes = {path:size for path,size,_,is_dir in self.rows if not is_dir and path in eligible} if tar_mode else None
         show_file_progress = tar_mode or remote
         self.busy=True;self.cancel.clear();self.update_selection()
@@ -251,8 +265,12 @@ class ArchivePage(ctk.CTkFrame):
             self.extraction.put(("file_progress",value))
         def work():
             try:
-                if tar_mode:
-                    with (os.fdopen(os.dup(cache.fileno()),"rb") if cache is not None else Path(source).open("rb")) as stream:
+                if tar_mode and remote:
+                    with remote_tar_response(source,self.cancel,credentials,ca_file,expected_version=version) as (stream,_):
+                        result=extract_tar(stream,selected_sizes,directory,progress,self.cancel,
+                                           preserve=preserve,file_progress=file_progress)
+                elif tar_mode:
+                    with Path(source).open("rb") as stream:
                         result=extract_tar(stream,selected_sizes,directory,progress,self.cancel,
                                            preserve=preserve,expected_version=version,file_progress=file_progress)
                 elif remote:
@@ -268,7 +286,10 @@ class ArchivePage(ctk.CTkFrame):
         threading.Thread(target=work,name="ArchiveExtract").start()
         self.after(100,self.poll_extraction)
     def cancel_operation(self):
-        self.cancel.set();self.cancel_button.configure(state="disabled",text="取消中…")
+        self.cancel.set()
+        self.cancel_button.configure(state="disabled",text="停止中…" if self.previewing else "取消中…")
+        if self.previewing:self.status.configure(text="正在停止预览…")
+        self.update_selection()
         self.app.log.info("Pzb：请求取消当前任务")
     def poll_extraction(self):
         if self.closed:return
@@ -331,62 +352,78 @@ class ArchivePage(ctk.CTkFrame):
             self.app.log.warning("Pzb：连接设置无效：%s",exc)
             self.status.configure(text=str(exc));return
         self.app.log.info("Pzb：开始解析%s压缩包", "远程" if remote else "本地")
-        self.close_tar_cache()
         self.busy=True
         self.cancel.clear()
-        self.tar_mode=False
+        self.tar_mode=tar_mode
+        self.previewing=remote and tar_mode
+        self.preview_incomplete=False
+        self.preview_bytes=(0,None)
+        self.extract_after_preview=None
         self.local_source=None;self.remote_source=None;self.remote_version=None;self.update_selection()
         self.current_download.grid_remove()
         self.download_status.clear()
-        self.tree.configure(displaycolumns=ARCHIVE_COLUMNS)
+        self.tree.configure(displaycolumns=self.table_columns())
         self.pending_local=None if remote else source;self.pending_remote=source if remote else None
-        self.pending_tar=tar_mode
         self.rows=[];self.path_entry.delete(0,"end");self.render()
-        self.status.configure(text="正在缓存远程 TAR…" if remote and tar_mode else "解析中…")
+        self.status.configure(text="正在打开远程 TAR…" if self.previewing else "解析中…")
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
-        self.cancel_button.configure(state="normal",text="取消");self.cancel_button.grid()
+        self.cancel_button.configure(state="normal",text="停止预览" if self.previewing else "取消");self.cancel_button.grid()
         self.progress.configure(mode="indeterminate")
         self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
         self.progress.start()
+        def publish(kind,value):
+            while not self.closed:
+                try:
+                    self.result.put((kind,value),timeout=.1)
+                    return
+                except queue.Full:
+                    if self.cancel.is_set() and kind=="transfer":return
         def work():
-            cache=None
             try:
+                if tar_mode and remote:
+                    preview_remote_tar(source,self.cancel,lambda version:publish("opened",version),
+                                       lambda rows:publish("rows",rows),lambda *bytes_read:publish("transfer",bytes_read),
+                                       credentials,ca_file)
+                    publish("ready",None)
+                    return
                 if tar_mode:
-                    if remote:
-                        cache=download_tar(source,lambda done,total:self.result.put(("download",(done,total))),
-                                           self.cancel,credentials,ca_file)
-                    self.result.put(("scan",None))
-                    if cache is not None:
-                        rows,version=list_tar(cache,self.cancel)
-                    else:
-                        with Path(source).open("rb") as stream:
-                            rows,version=list_tar(stream,self.cancel)
+                    publish("scan",None)
+                    with Path(source).open("rb") as stream:
+                        rows,version=list_tar(stream,self.cancel)
                 elif remote:
                     rows,version=list_remote_archive(source,credentials,ca_file,cancel=self.cancel)
                 else:
                     rows,version=list_archive(source,False),None
                 if self.cancel.is_set():raise InterruptedError("已取消")
-                self.result.put(("ready",(rows,version,cache)))
-                cache=None
-            except Exception as exc:self.result.put(("error",str(exc)))
-            finally:
-                if cache is not None:cache.close()
+                publish("ready",(rows,version))
+            except Exception as exc:publish("error",str(exc))
         threading.Thread(target=work,daemon=True,name="ArchiveReader").start()
         self.after(100,self.poll_result)
     def poll_result(self):
         if self.closed:return
-        while True:
+        for _ in range(12):
             try:kind,result=self.result.get_nowait()
-            except queue.Empty:self.after(100,self.poll_result);return
+            except queue.Empty:break
             cancelled=self.cancel.is_set()
-            if kind=="download":
+            if kind=="opened":
+                self.remote_source=self.pending_remote
+                self.remote_version=result
+                self.preserve_checkbox.configure(variable=self.remote_preserve_structure)
+                continue
+            if kind=="rows":
+                self.rows.extend(result)
+                if self.job is None and len(self.tree_paths)<DISPLAY_LIMIT:
+                    try:self.append_rows(self.visible_rows(result))
+                    except re.error:pass
+                continue
+            if kind=="transfer":
+                self.preview_bytes=result
                 if not cancelled:
                     done,size=result
                     if size:
                         self.progress.stop()
                         self.progress.configure(mode="determinate")
                         self.progress.set(done/size)
-                    self.status.configure(text=f"缓存远程 TAR · {human(done)}"+(f" / {human(size)}" if size else ""))
                 continue
             if kind=="scan":
                 if not cancelled:
@@ -397,13 +434,27 @@ class ArchivePage(ctk.CTkFrame):
             self.busy=False
             self.progress.stop();self.progress.grid_remove();self.cancel_button.grid_remove()
             self.remote_button.configure(state="normal");self.local_button.configure(state="normal")
-            if cancelled:
-                if kind=="ready" and result[2] is not None:result[2].close()
+            if self.previewing:
+                self.previewing=False
+                self.preview_incomplete=kind!="ready"
+                self.update_selection()
+                if kind=="ready" or self.rows:
+                    phase="预览完成" if kind=="ready" else "预览已停止" if cancelled else "预览中断"
+                    self.status.configure(text=f"{phase} · 已列出 {len(self.rows):,} 项")
+                    self.app.log.info("Pzb：%s，读取 %s 条 TAR 目录记录",phase,len(self.rows))
+                elif cancelled:
+                    self.status.configure(text="已停止预览")
+                else:
+                    self.status.configure(text="解析失败："+result[:160])
+                if kind=="error" and not cancelled:
+                    self.app.log.warning("Pzb：TAR 预览失败：%s",result)
+                if self.extract_after_preview is not None and self.app.page=="archive":
+                    self.after_idle(self.extract_selected,self.extract_after_preview)
+                self.extract_after_preview=None
+            elif cancelled:
                 self.status.configure(text="已取消解析")
             elif kind=="ready":
-                self.rows,self.remote_version,self.tar_cache=result
-                self.tar_mode=self.pending_tar
-                self.tree.configure(displaycolumns=self.table_columns())
+                self.rows,self.remote_version=result
                 self.app.log.info("Pzb：解析完成，读取 %s 条目录记录",len(self.rows))
                 self.local_source=self.pending_local;self.remote_source=self.pending_remote
                 self.preserve_checkbox.configure(variable=self.remote_preserve_structure if self.remote_source else self.preserve_structure)
@@ -412,32 +463,42 @@ class ArchivePage(ctk.CTkFrame):
                 self.app.log.warning("Pzb：解析失败：%s",result)
                 self.status.configure(text="解析失败："+result[:160])
             return
+        if self.previewing and not self.cancel.is_set():
+            done,size=self.preview_bytes
+            transfer=human(done)+(f" / {human(size)}" if size else "")
+            self.status.configure(text=f"远程预览 · 已列出 {len(self.rows):,} 项 · 已读取 {transfer}")
+        self.update_selection()
+        self.after(100,self.poll_result)
     def schedule_render(self):
         if self.job:self.after_cancel(self.job)
         self.job=self.after(250,self.render)
-    def render(self):
-        self.job=None
-        try:visible=filter_entries(filter_directory(self.rows,self.path_entry.get(),self.recursive.get()),self.term.get(),self.regex.get())
-        except re.error:self.status.configure(text="正则表达式无效");return
-        self.tree.delete(*self.tree.get_children())
-        self.tree_paths.clear()
-        self.tree_items.clear()
-        for path,size,compressed,directory in visible[:10000]:
+    def visible_rows(self, rows):
+        visible=filter_directory(rows,self.path_entry.get(),self.recursive.get())
+        return filter_entries(visible,self.term.get(),self.regex.get())
+    def append_rows(self, rows):
+        for path,size,compressed,directory in rows[:DISPLAY_LIMIT-len(self.tree_paths)]:
             sizes = ("—", "—") if directory else (human(size), human(compressed) if compressed is not None else "—")
             item=self.tree.insert("","end",values=(path,*sizes,self.download_status.get(path,"")))
             self.tree_paths[item]=path
             self.tree_items.setdefault(path, []).append(item)
+    def render(self):
+        self.job=None
+        try:visible=self.visible_rows(self.rows)
+        except re.error:self.status.configure(text="正则表达式无效");return
+        self.tree.delete(*self.tree.get_children())
+        self.tree_paths.clear()
+        self.tree_items.clear()
+        self.append_rows(visible)
         if not self.busy:
-            source = ("远程 TAR · 已缓存" if self.remote_source else "本地 TAR") if self.tar_mode else (
-                "本地 ZIP · 可解压普通文档" if self.local_source else "远程 ZIP · 可下载所选文件" if self.remote_source else "")
-            self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(f" · {source}" if source else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>10000 else ""))
+            if self.remote_source and self.tar_mode:
+                source="远程 TAR · 部分目录" if self.preview_incomplete else "远程 TAR"
+            elif self.local_source:
+                source="本地 TAR" if self.tar_mode else "本地 ZIP · 可解压普通文档"
+            else:
+                source="远程 ZIP · 可下载所选文件" if self.remote_source else ""
+            self.status.configure(text=f"匹配 {len(visible):,} / {len(self.rows):,} 项"+(f" · {source}" if source else "")+(" · 仅显示前 10,000 项，请缩小搜索范围" if len(visible)>DISPLAY_LIMIT else ""))
         self.update_selection()
-    def close_tar_cache(self):
-        if self.tar_cache is not None:
-            self.tar_cache.close()
-            self.tar_cache=None
     def shutdown(self):
         self.closed=True;self.cancel.set();self.credentials=None
         self.progress.stop()
-        self.close_tar_cache()
         if self.job:self.after_cancel(self.job);self.job=None

@@ -1,4 +1,6 @@
 import io
+import gzip
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import tarfile
@@ -7,7 +9,7 @@ import threading
 import unittest
 
 from remote_archive import selected_remote_files
-from tar_archive import download_tar, extract_tar, list_tar
+from tar_archive import extract_tar, list_tar, preview_remote_tar, remote_tar_response
 
 
 def add_file(archive, name, content):
@@ -93,9 +95,19 @@ class TarArchiveTests(unittest.TestCase):
         with path.open("rb") as stream, self.assertRaises((EOFError, OSError, tarfile.ReadError)):
             list_tar(stream, self.cancel)
 
-    def test_remote_cache_does_not_require_ranges(self):
-        body = self.fixture("w:gz").read_bytes()
+    def test_remote_preview_and_extract_stop_before_the_tail(self):
+        data = io.BytesIO()
+        with gzip.GzipFile(fileobj=data, mode="wb") as compressed:
+            with tarfile.open(fileobj=compressed, mode="w") as archive:
+                add_file(archive, "./assets/demo.txt", b"hello")
+                add_file(archive, "other.bin", os.urandom(512 * 1024))
+                compressed.flush()
+                split = data.tell()
+                add_file(archive, "tail.bin", os.urandom(512 * 1024))
+        body = data.getvalue()
         requests = []
+        release = threading.Event()
+        etag = ['"version-1"']
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -103,24 +115,49 @@ class TarArchiveTests(unittest.TestCase):
                 requests.append(self.headers.get("Range"))
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("ETag", etag[0])
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.wfile.write(body[:split])
+                    self.wfile.flush()
+                    # A tool that waits for the whole package before displaying or extracting
+                    # the first entry cannot complete this fixture.
+                    release.wait(8)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             url = f"http://127.0.0.1:{server.server_port}/sample.tar.gz"
             try:
+                opened = []
+                rows = []
                 progress = []
-                with download_tar(url, lambda *args: progress.append(args), self.cancel) as cache:
-                    rows, version = list_tar(cache, self.cancel)
-                    self.assertTrue(any(row[0] == "assets/demo.txt" for row in rows))
-                    files, errors = extract_tar(cache, {"assets/demo.txt": 5}, self.folder, lambda *_: None,
-                                                self.cancel, expected_version=version)
+                def received(batch):
+                    rows.extend(batch)
+                    if any(row[0] == "assets/demo.txt" for row in batch):
+                        self.cancel.set()
+                with self.assertRaises(InterruptedError):
+                    preview_remote_tar(url, self.cancel, opened.append, received,
+                                       lambda *counts: progress.append(counts))
+                self.assertEqual([row[0] for row in rows], ["assets/", "assets/demo.txt"])
+                self.assertEqual(opened, [(len(body),etag[0],None)])
+                self.assertLess(progress[-1][0], len(body))
+                self.assertFalse(list(self.folder.iterdir()))
+                self.cancel.clear()
+                with remote_tar_response(url, self.cancel, expected_version=opened[0]) as (stream,_):
+                    files, errors = extract_tar(stream, {"assets/demo.txt": 5}, self.folder,
+                                                lambda *_: None, self.cancel)
                     self.assertFalse(errors)
                     self.assertEqual(Path(files[0]).read_bytes(), b"hello")
-                self.assertEqual(progress[0], (0,len(body)))
-                self.assertEqual(progress[-1], (len(body),len(body)))
-                self.assertEqual(requests, [None])
+                self.assertEqual([path.name for path in self.folder.iterdir()], ["demo.txt"])
+                self.assertEqual(requests, [None,None])
+                etag[0] = '"version-2"'
+                with self.assertRaisesRegex(OSError,"请重新预览"), remote_tar_response(
+                    url, self.cancel, expected_version=opened[0]
+                ):
+                    self.fail("A changed archive should not be opened for extraction")
             finally:
+                release.set()
                 server.shutdown()
                 worker.join()
