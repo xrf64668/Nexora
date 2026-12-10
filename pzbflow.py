@@ -1,5 +1,5 @@
 """Pzb desktop page."""
-import queue, threading, re, json
+import queue, threading, re, json, sys
 from tkinter import filedialog, font as tkfont, ttk, messagebox
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -373,7 +373,11 @@ class ArchivePage(ctk.CTkFrame):
             return
         self.after(100,self.poll_extraction)
     def open_local(self):
-        formats=("*.zip","*.ipsw",*(f"*{suffix}" for suffix in TAR_SUFFIXES))
+        suffixes=(".zip",".ipsw",*TAR_SUFFIXES)
+        if sys.platform=="darwin":
+            # Tk 8.6's macOS open panel can abort on compound extensions such as .tar.gz.
+            suffixes=tuple("."+suffix.rsplit(".",1)[-1] for suffix in suffixes)
+        formats=tuple(f"*{suffix}" for suffix in suffixes)
         path=self.app.native_dialog(filedialog.askopenfilename,parent=self.app.root,filetypes=[("压缩包",formats),("所有文件","*")])
         if path:self.start(path,False)
     def connection_for(self, source):
