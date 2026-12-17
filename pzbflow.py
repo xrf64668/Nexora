@@ -19,15 +19,13 @@ MIN_PATH_WIDTH = 160
 class ArchivePage(ctk.CTkFrame):
     def __init__(self, parent, app):
         super().__init__(parent, fg_color="transparent", corner_radius=0)
-        self.app=app; self.rows=[]; self.result=queue.Queue(maxsize=16); self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
+        self.app=app; self.rows=[]; self.busy=False; self.closed=False; self.job=None; self.local_source=None; self.remote_source=None; self.last_directory=str(Path.home()/"Downloads"); self.cancel=threading.Event(); self.extraction=queue.Queue();self.upstream_results=queue.Queue();self.checking_upstream=False;self.upstream_build=None;self.credentials=None;self.ca_file=None;self.connection_dialog=None;self.connection_origin=None
+        self.read_results = None
         self.remote_version = None
         self.tar_mode = False
         self.previewing = False
         self.preview_incomplete = False
         self.preview_bytes = (0, None)
-        self.extract_after_preview = None
-        self.reading = False
-        self.discard_read = False
         self.tree_paths = {}
         self.tree_items = {}
         self.download_status = {}
@@ -198,7 +196,6 @@ class ArchivePage(ctk.CTkFrame):
         self.tar_mode=tar_mode
         self.preview_incomplete=False
         self.preview_bytes=(0,None)
-        self.extract_after_preview=None
         self.path_entry.delete(0,"end")
         self.download_status.clear()
         self.current_download.grid_remove()
@@ -206,25 +203,21 @@ class ArchivePage(ctk.CTkFrame):
         self.clear_table()
         self.update_selection()
     def clear_preview(self):
-        if self.busy and not self.reading:return
-        if self.reading:
-            self.discard_read=True
-            self.previewing=False
+        if self.busy and self.read_results is None:return
+        if self.read_results is not None:
             self.cancel.set()
-            self.progress.stop()
-            self.progress.grid_remove()
-            self.cancel_button.grid_remove()
+            self.end_read()
         self.reset_results()
-        self.status.configure(text="正在停止读取…" if self.reading else "等待解析")
+        self.status.configure(text="等待解析")
     def update_selection(self):
         selected=self.selected_paths()
         names=self.extractable_names(selected)
         if self.local_source or self.remote_source:self.preserve_checkbox.grid()
         else:self.preserve_checkbox.grid_remove()
         label="提取所选" if self.tar_mode else "下载所选" if self.remote_source else "本地解压"
-        can_extract = not self.busy or (self.previewing and not self.cancel.is_set())
+        can_extract = not self.busy or self.previewing
         self.extract_button.configure(state="normal" if names and can_extract else "disabled",text=label)
-        can_clear=(self.reading and not self.discard_read) or (not self.busy and bool(self.local_source or self.remote_source or self.rows))
+        can_clear=self.read_results is not None or (not self.busy and bool(self.local_source or self.remote_source or self.rows))
         self.clear_preview_button.configure(state="normal" if can_clear else "disabled")
         if selected and not self.busy and (self.local_source or self.remote_source):
             action="提取" if self.tar_mode else "下载" if self.remote_source else "解压"
@@ -255,20 +248,15 @@ class ArchivePage(ctk.CTkFrame):
         self.set_download_status(progress.name, percent if progress.status == "downloading" else phase)
         self.file_progress.set(fraction)
         self.file_progress_label.configure(text=f"{phase} · {name} · {human(progress.downloaded)} / {human(progress.size)} · {percent}")
-    def extract_selected(self, selection=None):
+    def extract_selected(self):
         if self.closed or not (self.local_source or self.remote_source):return
         remote=bool(self.remote_source)
-        if selection is None:
-            selected=self.selected_paths()
-            names=self.extractable_names(selected)
-        else:
-            selected,names=selection
+        selected=self.selected_paths()
+        names=self.extractable_names(selected)
         if not names:return
         if self.busy:
-            if self.previewing and not self.cancel.is_set():
-                self.extract_after_preview=(selected,names)
-                self.cancel_operation()
-            return
+            if not self.previewing:return
+            self.cancel_operation()
         source = self.remote_source if remote else self.local_source
         try:
             credentials, ca_file = self.connection_for(source) if remote else (None, None)
@@ -285,7 +273,9 @@ class ArchivePage(ctk.CTkFrame):
         tar_mode = self.tar_mode
         selected_sizes = {path:size for path,size,_,is_dir in self.rows if not is_dir and path in eligible} if tar_mode else None
         show_file_progress = tar_mode or remote
-        self.busy=True;self.cancel.clear();self.update_selection()
+        self.busy=True
+        self.cancel=threading.Event()
+        self.update_selection()
         self.remote_button.configure(state="disabled");self.local_button.configure(state="disabled")
         self.cancel_button.configure(state="normal",text="取消");self.cancel_button.grid()
         self.progress.configure(mode="determinate")
@@ -328,11 +318,14 @@ class ArchivePage(ctk.CTkFrame):
         threading.Thread(target=work,name="ArchiveExtract").start()
         self.after(100,self.poll_extraction)
     def cancel_operation(self):
+        if not self.busy:return
         self.cancel.set()
-        self.cancel_button.configure(state="disabled",text="停止中…" if self.previewing else "取消中…")
-        if self.previewing:self.status.configure(text="正在停止预览…")
-        self.update_selection()
         self.app.log.info("Pzb：请求取消当前任务")
+        if self.read_results is not None:
+            self.finish_read("cancelled",None)
+        else:
+            self.cancel_button.configure(state="disabled",text="取消中…")
+            self.update_selection()
     def poll_extraction(self):
         if self.closed:return
         for _ in range(200):
@@ -398,9 +391,9 @@ class ArchivePage(ctk.CTkFrame):
             self.app.log.warning("Pzb：连接设置无效：%s",exc)
             self.status.configure(text=str(exc));return
         self.app.log.info("Pzb：开始解析%s压缩包", "远程" if remote else "本地")
-        self.busy=self.reading=True
-        self.discard_read=False
-        self.cancel.clear()
+        self.busy=True
+        cancel=self.cancel=threading.Event()
+        results=self.read_results=queue.Queue(maxsize=16)
         self.previewing=remote and tar_mode
         self.reset_results(tar_mode=tar_mode)
         self.pending_local=None if remote else source;self.pending_remote=source if remote else None
@@ -411,16 +404,16 @@ class ArchivePage(ctk.CTkFrame):
         self.progress.grid(row=7,column=0,sticky="ew",padx=26,pady=(0,12))
         self.progress.start()
         def publish(kind,value):
-            while not self.closed:
+            while not cancel.is_set():
                 try:
-                    self.result.put((kind,value),timeout=.1)
+                    results.put((kind,value),timeout=.1)
                     return
                 except queue.Full:
-                    if self.cancel.is_set() and kind=="transfer":return
+                    continue
         def work():
             try:
                 if tar_mode and remote:
-                    preview_remote_tar(source,self.cancel,lambda version:publish("opened",version),
+                    preview_remote_tar(source,cancel,lambda version:publish("opened",version),
                                        lambda rows:publish("rows",rows),lambda *bytes_read:publish("transfer",bytes_read),
                                        credentials,ca_file)
                     publish("ready",None)
@@ -428,23 +421,21 @@ class ArchivePage(ctk.CTkFrame):
                 if tar_mode:
                     publish("scan",None)
                     with Path(source).open("rb") as stream:
-                        rows,version=list_tar(stream,self.cancel)
+                        rows,version=list_tar(stream,cancel)
                 elif remote:
-                    rows,version=list_remote_archive(source,credentials,ca_file,cancel=self.cancel)
+                    rows,version=list_remote_archive(source,credentials,ca_file,cancel=cancel)
                 else:
                     rows,version=list_archive(source,False),None
-                if self.cancel.is_set():raise InterruptedError("已取消")
                 publish("ready",(rows,version))
             except Exception as exc:publish("error",str(exc))
         threading.Thread(target=work,daemon=True,name="ArchiveReader").start()
-        self.after(100,self.poll_result)
-    def poll_result(self):
-        if self.closed:return
+        self.after(100,self.poll_result,results)
+    def poll_result(self, results):
+        # A cancelled reader may still be waiting for I/O while a new one is active.
+        if self.closed or results is not self.read_results:return
         for _ in range(12):
-            try:kind,result=self.result.get_nowait()
+            try:kind,result=results.get_nowait()
             except queue.Empty:break
-            if self.discard_read and kind not in ("ready","error"):continue
-            cancelled=self.cancel.is_set()
             if kind=="opened":
                 self.remote_source=self.pending_remote
                 self.remote_version=result
@@ -458,63 +449,63 @@ class ArchivePage(ctk.CTkFrame):
                 continue
             if kind=="transfer":
                 self.preview_bytes=result
-                if not cancelled:
-                    done,size=result
-                    if size:
-                        self.progress.stop()
-                        self.progress.configure(mode="determinate")
-                        self.progress.set(done/size)
+                done,size=result
+                if size:
+                    self.progress.stop()
+                    self.progress.configure(mode="determinate")
+                    self.progress.set(done/size)
                 continue
             if kind=="scan":
-                if not cancelled:
-                    self.status.configure(text="正在顺序扫描 TAR 目录…")
-                    self.progress.configure(mode="indeterminate")
-                    self.progress.start()
+                self.status.configure(text="正在顺序扫描 TAR 目录…")
+                self.progress.configure(mode="indeterminate")
+                self.progress.start()
                 continue
-            self.busy=self.reading=False
-            self.progress.stop();self.progress.grid_remove();self.cancel_button.grid_remove()
-            self.remote_button.configure(state="normal");self.local_button.configure(state="normal")
-            if self.discard_read:
-                self.discard_read=False
-                self.status.configure(text="等待解析")
-                self.update_selection()
-            elif self.previewing:
-                self.previewing=False
-                self.preview_incomplete=kind!="ready"
-                self.update_selection()
-                if kind=="ready" or self.rows:
-                    phase="预览完成" if kind=="ready" else "预览已停止" if cancelled else "预览中断"
-                    self.status.configure(text=f"{phase} · 已列出 {len(self.rows):,} 项")
-                    self.app.log.info("Pzb：%s，读取 %s 条 TAR 目录记录",phase,len(self.rows))
-                elif cancelled:
-                    self.status.configure(text="已停止预览")
-                else:
-                    self.status.configure(text="解析失败："+result[:160])
-                if kind=="error" and not cancelled:
-                    self.app.log.warning("Pzb：TAR 预览失败：%s",result)
-                if self.extract_after_preview is not None and self.app.page=="archive":
-                    self.after_idle(self.extract_selected,self.extract_after_preview)
-                self.extract_after_preview=None
-            elif cancelled:
-                self.status.configure(text="已取消解析")
-                self.update_selection()
-            elif kind=="ready":
-                self.rows,self.remote_version=result
-                self.app.log.info("Pzb：解析完成，读取 %s 条目录记录",len(self.rows))
-                self.local_source=self.pending_local;self.remote_source=self.pending_remote
-                self.preserve_checkbox.configure(variable=self.remote_preserve_structure if self.remote_source else self.preserve_structure)
-                self.render()
-            else:
-                self.app.log.warning("Pzb：解析失败：%s",result)
-                self.status.configure(text="解析失败："+result[:160])
-                self.update_selection()
+            self.finish_read(kind,result)
             return
-        if self.previewing and not self.cancel.is_set():
+        if self.previewing:
             done,size=self.preview_bytes
             transfer=human(done)+(f" / {human(size)}" if size else "")
             self.status.configure(text=f"远程预览 · 已列出 {len(self.rows):,} 项 · 已读取 {transfer}")
         self.update_selection()
-        self.after(100,self.poll_result)
+        self.after(100,self.poll_result,results)
+    def end_read(self):
+        self.read_results=None
+        self.busy=False
+        self.previewing=False
+        self.progress.stop()
+        self.progress.grid_remove()
+        self.cancel_button.grid_remove()
+        self.remote_button.configure(state="normal")
+        self.local_button.configure(state="normal")
+    def finish_read(self, kind, result):
+        previewing=self.previewing
+        self.end_read()
+        if previewing:
+            self.preview_incomplete=kind!="ready"
+            self.update_selection()
+            if kind=="ready" or self.rows:
+                phase="预览完成" if kind=="ready" else "预览已停止" if kind=="cancelled" else "预览中断"
+                self.status.configure(text=f"{phase} · 已列出 {len(self.rows):,} 项")
+                self.app.log.info("Pzb：%s，读取 %s 条 TAR 目录记录",phase,len(self.rows))
+            elif kind=="cancelled":
+                self.status.configure(text="已停止预览")
+            elif kind=="error":
+                self.status.configure(text="解析失败："+result[:160])
+            if kind=="error":
+                self.app.log.warning("Pzb：TAR 预览失败：%s",result)
+        elif kind=="cancelled":
+            self.status.configure(text="已取消解析")
+            self.update_selection()
+        elif kind=="ready":
+            self.rows,self.remote_version=result
+            self.app.log.info("Pzb：解析完成，读取 %s 条目录记录",len(self.rows))
+            self.local_source=self.pending_local;self.remote_source=self.pending_remote
+            self.preserve_checkbox.configure(variable=self.remote_preserve_structure if self.remote_source else self.preserve_structure)
+            self.render()
+        else:
+            self.app.log.warning("Pzb：解析失败：%s",result)
+            self.status.configure(text="解析失败："+result[:160])
+            self.update_selection()
     def schedule_render(self):
         if self.job:self.after_cancel(self.job)
         self.job=self.after(250,self.render)

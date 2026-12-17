@@ -87,7 +87,7 @@ class RangeReader(io.RawIOBase):
             return data,total,v
 
     def _read_response(self, response, start, length):
-        if self.read_progress is None:
+        if self.cancel is None and self.read_progress is None:
             return response.read(length + 1)
         data = bytearray()
         while len(data) <= length:
@@ -97,7 +97,7 @@ class RangeReader(io.RawIOBase):
             if not chunk:
                 break
             data.extend(chunk)
-            if len(data) <= length:
+            if self.read_progress is not None and len(data) <= length:
                 self.read_progress(start + len(data))
         return data
 

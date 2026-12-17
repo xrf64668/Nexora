@@ -1129,6 +1129,8 @@ if __name__=="__main__":
                 firmware_requested=threading.Event()
                 send_firmware_part=threading.Event()
                 resume_firmware=threading.Event()
+                zip_request_pending=threading.Event()
+                release_zip_response=threading.Event()
                 import tarfile
                 tar_data=io.BytesIO()
                 with tarfile.open(fileobj=tar_data,mode="w:gz") as tar:
@@ -1140,6 +1142,11 @@ if __name__=="__main__":
                 class RangeHandler(BaseHTTPRequestHandler):
                     def log_message(self,*args):pass
                     def do_GET(self):
+                        if self.path=="/blocked.zip":
+                            zip_request_pending.set()
+                            release_zip_response.wait(15)
+                            self.send_error(503)
+                            return
                         try:
                             start,end=map(int,self.headers["Range"].removeprefix("bytes=").split("-"))
                             if not 0<=start<=end<len(payload):raise ValueError()
@@ -1159,9 +1166,31 @@ if __name__=="__main__":
                 with ThreadingHTTPServer(("127.0.0.1",0),RangeHandler) as server:
                     server_thread=threading.Thread(target=server.serve_forever,daemon=True);server_thread.start()
                     try:
-                        url=f"http://127.0.0.1:{server.server_port}/remote.zip"
+                        origin=f"http://127.0.0.1:{server.server_port}"
+                        url=f"{origin}/remote.zip"
+                        blocked_readers=[]
+                        from archive_reader import list_remote_archive
+                        def blocked_read(*args,**kwargs):
+                            blocked_readers.append(threading.current_thread())
+                            return list_remote_archive(*args,**kwargs)
+                        with patch("pzbflow.list_remote_archive",side_effect=blocked_read):
+                            archive.url.insert(0,f"{origin}/blocked.zip")
+                            archive.remote_button.invoke()
+                            wait_for(zip_request_pending.is_set,"Remote ZIP did not reach the stalled request")
+                        archive.cancel_button.invoke()
+                        wait_for(lambda:not archive.busy,"Cancel waited for the stalled ZIP response",timeout=1)
+                        assert not archive.progress.grid_info() and not archive.cancel_button.grid_info()
+                        assert archive.status.cget("text")=="已取消解析"
+                        assert archive.remote_button.cget("state")==archive.local_button.cget("state")=="normal"
+                        archive.url.delete(0,"end")
                         archive.start(url,True)
                         wait_for(lambda:not archive.busy and len(archive.rows)==3,"Remote ZIP listing failed")
+                        listing_status=archive.status.cget("text")
+                        release_zip_response.set()
+                        wait_for(lambda:not blocked_readers[0].is_alive(),"Cancelled ZIP reader did not exit")
+                        assert archive.remote_source==url and len(archive.rows)==3
+                        assert archive.status.cget("text")==listing_status
+                        report["pzb_cancel_stalled_remote_read"]=True
                         archive.set_directory("Firmware")
                         assert len(archive.tree.get_children())==1
                         archive.set_directory("missing")
@@ -1212,7 +1241,9 @@ if __name__=="__main__":
                             send_firmware_part.set()
                             resume_firmware.set()
                             app.native_dialog=original_dialog
-                    finally:server.shutdown();server_thread.join()
+                    finally:
+                        release_zip_response.set()
+                        server.shutdown();server_thread.join()
                 report["remote_pzb_get_saved"]=True
                 report["remote_per_file_progress"]=True
                 report["pzb_size_units"]=True
@@ -1298,9 +1329,14 @@ if __name__=="__main__":
                     archive.term.insert(0,"short.txt");archive.render();root.update_idletasks()
                     assert archive.tree.column("path","width")<width and archive.tree.xview()[0]==0
                     archive.term.delete(0,"end");archive.render()
+                    archive.cancel_button.invoke()
+                    assert not archive.busy and archive.preview_incomplete
+                    assert archive.remote_source==next_url and set(archive.tree_items)=={long_path,"short.txt"}
+                    assert archive.status.cget("text").startswith("预览已停止")
+                    archive.start(next_url,True)
+                    wait_for(lambda:long_path in archive.tree_items,"Could not restart the TAR preview")
                     archive.clear_preview_button.invoke()
-                    assert not archive.rows and not archive.tree.get_children()
-                    wait_for(lambda:not archive.busy,"Cleared preview did not finish stopping")
+                    assert not archive.busy
                     assert not archive.rows and not archive.tree.get_children() and archive.remote_source is None
                     assert archive.status.cget("text")=="等待解析" and archive.url.get()==next_url
                 report["pzb_clear_and_auto_width"]=True
